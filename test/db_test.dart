@@ -162,4 +162,104 @@ void main() {
     expect(db.parties(search: 'بعد النسخة'), isEmpty);
     expect(db.stockOf(itemId, warehouseId).qtyMilli, 10000);
   });
+
+  test('purchase charges and bonus capitalise into cost', () {
+    final id = db.saveDocument(
+      DocumentInput(
+        kind: DocKind.purchase,
+        date: '2027-01-01',
+        partyId: supplierId,
+        warehouseId: warehouseId,
+        onCredit: true,
+        extraChargesMinor: 20000, // 200 charges on 1000 goods
+        lines: [
+          DocLineInput(
+            itemId: itemId,
+            qtyMilli: 10000,
+            unitPriceMinor: 10000,
+            bonusQtyMilli: 2000,
+          ),
+        ],
+      ),
+    );
+    db.postDocument(id);
+    final stock = db.stockOf(itemId, warehouseId);
+    expect(stock.qtyMilli, 12000); // 10 + 2 bonus
+    expect(stock.avgCostMinor, 10000); // 1200 / 12 = 100
+    expect(db.accountBalance(Acc.inventory), 120000);
+    expect(db.accountBalance(Acc.payables), -120000);
+  });
+
+  test('item units convert quantity and price', () {
+    db.saveItemUnit(
+      itemId: itemId,
+      unitName: 'كرتون',
+      factorMilli: 12000,
+      salePriceMinor: 180000,
+      barcode: 'CARTON1',
+    );
+    expect(db.itemUnits(itemId).single.factorMilli, 12000);
+    final purId = db.saveDocument(purchase());
+    db.postDocument(purId); // 10 base @100
+    final saleId = db.saveDocument(
+      DocumentInput(
+        kind: DocKind.sale,
+        date: '2027-01-02',
+        partyId: customerId,
+        warehouseId: warehouseId,
+        lines: [
+          DocLineInput(
+            itemId: itemId,
+            qtyMilli: 500,
+            unitPriceMinor: 180000,
+            unitName: 'كرتون',
+            unitFactorMilli: 12000,
+          ),
+        ],
+      ),
+    );
+    // half carton = 6 base units, total 900
+    expect(db.documentById(saleId)!.totalMinor, 90000);
+    db.postDocument(saleId);
+    expect(db.stockOf(itemId, warehouseId).qtyMilli, 4000);
+  });
+
+  test('quotation converts to sale draft; search filters work', () {
+    final qId = db.saveDocument(
+      DocumentInput(
+        kind: DocKind.quotation,
+        date: '2027-01-03',
+        partyId: customerId,
+        warehouseId: warehouseId,
+        lines: [
+          DocLineInput(itemId: itemId, qtyMilli: 1000, unitPriceMinor: 15000),
+        ],
+      ),
+    );
+    db.postDocument(qId);
+    expect(db.stockOf(itemId, warehouseId).qtyMilli, 0);
+    final saleId = db.convertQuotationToSale(qId);
+    final sale = db.documentById(saleId)!;
+    expect(sale.kind, DocKind.sale);
+    expect(sale.status, 'draft');
+    expect(
+      db.searchDocuments(status: 'draft').map((d) => d.id),
+      contains(saleId),
+    );
+    expect(db.searchDocuments(fromDate: '2027-01-04'), isEmpty);
+  });
+
+  test('multi-line manual journal balances', () {
+    db.addJournalLines(
+      date: '2027-01-01',
+      memo: 'قيد متعدد',
+      lines: [
+        JournalLineDraft(accountCode: Acc.operatingExpense, debitMinor: 30000),
+        JournalLineDraft(accountCode: Acc.operatingExpense, debitMinor: 20000),
+        JournalLineDraft(accountCode: Acc.cash, creditMinor: 50000),
+      ],
+    );
+    expect(db.accountBalance(Acc.operatingExpense), 50000);
+    expect(db.accountBalance(Acc.cash), -50000);
+  });
 }

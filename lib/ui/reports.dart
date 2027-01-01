@@ -476,12 +476,18 @@ class _ReportsScreenState extends State<ReportsScreen> {
 
   Widget _balanceSheet() {
     final result = db.balanceSheet(asOf: _to);
-    final totalAssets = result.assets.fold<int>(0, (s, r) => s + r.balanceMinor);
+    final totalAssets = result.assets.fold<int>(
+      0,
+      (s, r) => s + r.balanceMinor,
+    );
     final totalLiabilities = result.liabilities.fold(
       0,
       (s, r) => s + r.balanceMinor,
     );
-    final totalEquity = result.equity.fold<int>(0, (s, r) => s + r.balanceMinor);
+    final totalEquity = result.equity.fold<int>(
+      0,
+      (s, r) => s + r.balanceMinor,
+    );
     final totalClaims = totalLiabilities + totalEquity + result.retainedMinor;
     final difference = totalAssets - totalClaims;
     return Column(

@@ -282,6 +282,7 @@ List<JournalLineDraft> buildDocumentJournal({
   required String cashAccountCode,
   String? partyId,
   int? paidMinor,
+  int extraChargesMinor = 0,
 }) {
   final net = grossMinor - discountMinor;
   final total = net + taxMinor;
@@ -299,8 +300,11 @@ List<JournalLineDraft> buildDocumentJournal({
   }
 
   // Partial payment: paid part to cash/bank, remainder to party account.
-  final paid = paidMinor ?? (onCredit ? 0 : total);
-  final remainder = total - paid;
+  final payableTotal = kind == DocKind.purchase
+      ? total + extraChargesMinor
+      : total;
+  final paid = paidMinor ?? (onCredit ? 0 : payableTotal);
+  final remainder = payableTotal - paid;
   switch (kind) {
     case DocKind.sale:
       add(cashAccountCode, paid, 0);
@@ -319,7 +323,11 @@ List<JournalLineDraft> buildDocumentJournal({
       add(Acc.inventory, costMinor, 0);
       add(Acc.cogs, 0, costMinor);
     case DocKind.purchase:
-      add(Acc.inventory, net, 0);
+      // Extra charges (freight etc.) capitalise into inventory cost;
+      // the payable/cash side grows by the same amount via paid/remainder
+      // computed by the caller against total+charges. Here we add the
+      // charge to inventory and to the credit side explicitly.
+      add(Acc.inventory, net + extraChargesMinor, 0);
       add(Acc.taxInput, taxMinor, 0);
       add(cashAccountCode, 0, paid);
       add(Acc.payables, 0, remainder, party: true);

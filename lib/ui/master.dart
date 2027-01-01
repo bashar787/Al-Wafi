@@ -82,6 +82,37 @@ Widget _dropdown<T>({
 
 const _gap = SizedBox(height: 12);
 
+int? _intOrZero(String input) {
+  if (input.trim().isEmpty) return 0;
+  final v = int.tryParse(input.trim());
+  return (v == null || v < 0) ? null : v;
+}
+
+String _priceText(int minor) => minor == 0 ? '' : formatMinor(minor);
+
+Widget _switchTile(
+  String title,
+  bool value,
+  ValueChanged<bool> onChanged, {
+  String? subtitle,
+}) {
+  return SwitchListTile(
+    contentPadding: EdgeInsets.zero,
+    dense: true,
+    title: Text(title),
+    subtitle: subtitle == null ? null : Text(subtitle),
+    value: value,
+    onChanged: onChanged,
+  );
+}
+
+Widget _stoppedChip() => Chip(
+  label: const Text('موقوف', style: TextStyle(fontSize: 11, color: Colors.red)),
+  side: const BorderSide(color: Colors.red),
+  visualDensity: VisualDensity.compact,
+  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+);
+
 Widget _dialogBody(List<Widget> children) {
   return ConstrainedBox(
     constraints: const BoxConstraints(maxWidth: 480),
@@ -162,6 +193,7 @@ class AccountsScreen extends StatefulWidget {
 class _AccountsScreenState extends State<AccountsScreen>
     with SingleTickerProviderStateMixin {
   late final TabController _tabs;
+  String _accountSearch = '';
   String _partySearch = '';
   String? _partyKind; // null = all, customer, supplier
 
@@ -223,7 +255,7 @@ class _AccountsScreenState extends State<AccountsScreen>
         3 => FloatingActionButton.extended(
           onPressed: _manualJournalDialog,
           icon: const Icon(Icons.post_add_outlined),
-          label: const Text('قيد يدوي'),
+          label: const Text('قيد جديد'),
         ),
         _ => null,
       },
@@ -259,64 +291,106 @@ class _AccountsScreenState extends State<AccountsScreen>
   }
 
   Widget _accountsTab() {
-    final accounts = widget.db.accounts();
-    if (accounts.isEmpty) {
-      return const EmptyState(
-        'لا توجد حسابات بعد',
-        icon: Icons.account_tree_outlined,
-      );
-    }
-    final byCode = {for (final a in accounts) a.code: a};
-    return ListView.builder(
-      padding: const EdgeInsets.only(bottom: 88),
-      itemCount: accounts.length,
-      itemBuilder: (context, i) {
-        final a = accounts[i];
-        // Group balances roll up their descendants; leaf balances are their own.
-        final balance = a.isGroup
-            ? accounts
-                  .where(
-                    (x) =>
-                        x.code == a.code || _isDescendantOf(x, a.code, byCode),
-                  )
-                  .fold<int>(0, (s, x) => s + x.balanceMinor)
-            : a.balanceMinor;
-        final depth = _depthOf(a, byCode);
-        return ListTile(
-          contentPadding: EdgeInsetsDirectional.only(
-            start: 16 + depth * 24.0,
-            end: 16,
+    final all = widget.db.accounts();
+    final accounts = all
+        .where(
+          (a) => _matchesAnyWord(
+            '${a.nameAr} ${a.code} ${a.manualNo} ${a.phone}',
+            _accountSearch,
           ),
-          leading: Icon(
-            a.isGroup
-                ? Icons.folder_outlined
-                : Icons.account_balance_wallet_outlined,
-            color: a.isGroup ? Theme.of(context).colorScheme.primary : null,
-          ),
-          title: Text(
-            '${a.code}  ${a.nameAr}',
-            style: TextStyle(
-              fontWeight: a.isGroup ? FontWeight.bold : FontWeight.normal,
-            ),
-          ),
-          subtitle: Text(
-            a.isGroup ? 'مجموعة • ${a.typeLabelAr}' : a.typeLabelAr,
-          ),
-          trailing: Text(
-            balance == 0
-                ? money(0)
-                : '${money(balance.abs())} ${balance > 0 ? 'مدين' : 'دائن'}',
-            style: TextStyle(
-              fontWeight: FontWeight.bold,
-              color: balance == 0
-                  ? null
-                  : balance > 0
-                  ? Colors.green.shade700
-                  : Colors.red.shade700,
-            ),
-          ),
-        );
-      },
+        )
+        .toList();
+    final byCode = {for (final a in all) a.code: a};
+    return Column(
+      children: [
+        SearchField(
+          hint: 'بحث بالاسم أو الرقم أو الرقم اليدوي أو الهاتف',
+          onChanged: (v) => setState(() => _accountSearch = v),
+        ),
+        Expanded(
+          child: accounts.isEmpty
+              ? const EmptyState(
+                  'لا توجد حسابات مطابقة',
+                  icon: Icons.account_tree_outlined,
+                )
+              : ListView.builder(
+                  padding: const EdgeInsets.only(bottom: 88),
+                  itemCount: accounts.length,
+                  itemBuilder: (context, i) {
+                    final a = accounts[i];
+                    // Group balances roll up their descendants.
+                    final balance = a.isGroup
+                        ? all
+                              .where(
+                                (x) =>
+                                    x.code == a.code ||
+                                    _isDescendantOf(x, a.code, byCode),
+                              )
+                              .fold<int>(0, (sum, x) => sum + x.balanceMinor)
+                        : a.balanceMinor;
+                    final byLevel = a.level > 1 ? a.level - 1 : 0;
+                    final byParent = _depthOf(a, byCode);
+                    final depth = byLevel > byParent ? byLevel : byParent;
+                    return ListTile(
+                      contentPadding: EdgeInsetsDirectional.only(
+                        start: 16 + depth * 24.0,
+                        end: 16,
+                      ),
+                      leading: Icon(
+                        a.isGroup
+                            ? Icons.folder_outlined
+                            : Icons.account_balance_wallet_outlined,
+                        color: a.isGroup
+                            ? Theme.of(context).colorScheme.primary
+                            : null,
+                      ),
+                      title: Text(
+                        '${a.code}  ${a.nameAr}',
+                        style: TextStyle(
+                          fontWeight: a.isGroup
+                              ? FontWeight.bold
+                              : FontWeight.normal,
+                          color: a.isStopped ? Colors.grey : null,
+                        ),
+                      ),
+                      subtitle: Text(
+                        [
+                          if (a.isGroup) 'مجموعة',
+                          a.typeLabelAr,
+                          if (a.manualNo.isNotEmpty) 'يدوي ${a.manualNo}',
+                          if (a.rank > 0) 'رتبة ${a.rank}',
+                          if (a.phone.isNotEmpty) a.phone,
+                          if (a.linkedType.isNotEmpty) a.linkedType,
+                          if (a.branchName.isNotEmpty) a.branchName,
+                          if (a.groupName.isNotEmpty) a.groupName,
+                        ].join(' • '),
+                      ),
+                      trailing: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            balance == 0
+                                ? money(0)
+                                : '${money(balance.abs())} ${balance > 0 ? 'مدين' : 'دائن'}',
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              color: balance == 0
+                                  ? null
+                                  : balance > 0
+                                  ? Colors.green.shade700
+                                  : Colors.red.shade700,
+                            ),
+                          ),
+                          if (a.isStopped) _stoppedChip(),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+        ),
+      ],
     );
   }
 
@@ -324,8 +398,34 @@ class _AccountsScreenState extends State<AccountsScreen>
     final accounts = widget.db.accounts(withBalances: false);
     final codeController = TextEditingController();
     final nameController = TextEditingController();
+    final manualNoController = TextEditingController();
+    final rankController = TextEditingController();
+    final branchController = TextEditingController();
+    final groupController = TextEditingController();
+    final phoneController = TextEditingController();
+    final addressController = TextEditingController();
+    final minBalanceController = TextEditingController();
+    final maxBalanceController = TextEditingController();
+    final notesController = TextEditingController();
+    final controllers = [
+      codeController,
+      nameController,
+      manualNoController,
+      rankController,
+      branchController,
+      groupController,
+      phoneController,
+      addressController,
+      minBalanceController,
+      maxBalanceController,
+      notesController,
+    ];
     var type = 'asset';
     var parentCode = '';
+    var isGroup = false;
+    var isStopped = false;
+    var pricingLevel = '';
+    var linkedType = '';
     String? error;
     const types = <String, String>{
       'asset': 'أصول',
@@ -334,15 +434,64 @@ class _AccountsScreenState extends State<AccountsScreen>
       'revenue': 'إيرادات',
       'expense': 'مصروفات',
     };
+    const pricingLevels = <String, String>{
+      '': 'بدون مستوى تسعيرة',
+      'sale': 'سعر البيع',
+      'wholesale': 'سعر الجملة',
+      'special': 'السعر الخاص',
+      'min': 'أقل سعر بيع',
+      'max': 'أعلى سعر بيع',
+    };
+    const linkedTypes = <String>[
+      '',
+      'عملاء',
+      'موردون',
+      'صناديق',
+      'بنوك',
+      'موظفون',
+      'مندوبون',
+      'مخزون',
+      'وسيطة',
+      'مصروفات',
+      'إيرادات',
+      'أصول',
+      'أخرى',
+      'شركات نقل',
+    ];
     final saved = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
           title: const Text('حساب جديد'),
           content: _dialogBody([
+            _dropdown<String>(
+              label: 'الحساب الرئيسي',
+              icon: Icons.account_tree_outlined,
+              value: parentCode,
+              items: [
+                const DropdownMenuItem(
+                  value: '',
+                  child: Text('بدون رئيسي (حساب رئيسي)'),
+                ),
+                for (final a in accounts)
+                  DropdownMenuItem(
+                    value: a.code,
+                    child: Text('${a.code}  ${a.nameAr}'),
+                  ),
+              ],
+              onChanged: (v) => setDialogState(() {
+                parentCode = v ?? '';
+                // Inherit the parent's type; the user can still change it.
+                final parent = accounts
+                    .where((a) => a.code == parentCode)
+                    .firstOrNull;
+                if (parent != null) type = parent.type;
+              }),
+            ),
+            _gap,
             _textField(
               codeController,
-              'رمز الحساب',
+              'رقم الحساب',
               icon: Icons.tag_outlined,
               hint: 'مثال: 1150',
               keyboardType: TextInputType.number,
@@ -360,30 +509,107 @@ class _AccountsScreenState extends State<AccountsScreen>
               ],
               onChanged: (v) => setDialogState(() => type = v ?? type),
             ),
-            _gap,
-            _dropdown<String>(
-              label: 'الحساب الأب',
-              icon: Icons.account_tree_outlined,
-              value: parentCode,
-              items: [
-                const DropdownMenuItem(
-                  value: '',
-                  child: Text('بدون أب (رئيسي)'),
+            _switchTile(
+              'مجموعة (حساب رئيسي)',
+              isGroup,
+              (v) => setDialogState(() => isGroup = v),
+              subtitle: isGroup
+                  ? 'تُجمع أرصدة الحسابات الفرعية تحته'
+                  : 'حساب فرعي تُرحَّل إليه القيود',
+            ),
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              title: const Text('حقول إضافية'),
+              childrenPadding: const EdgeInsets.only(bottom: 8),
+              children: [
+                _textField(
+                  manualNoController,
+                  'الرقم اليدوي',
+                  icon: Icons.pin_outlined,
+                  keyboardType: TextInputType.number,
                 ),
-                for (final a in accounts)
-                  DropdownMenuItem(
-                    value: a.code,
-                    child: Text('${a.code}  ${a.nameAr}'),
-                  ),
+                _gap,
+                _textField(
+                  rankController,
+                  'الرتبة',
+                  icon: Icons.sort_outlined,
+                  keyboardType: TextInputType.number,
+                ),
+                _gap,
+                _dropdown<String>(
+                  label: 'مستوى التسعيرة',
+                  icon: Icons.sell_outlined,
+                  value: pricingLevel,
+                  items: [
+                    for (final e in pricingLevels.entries)
+                      DropdownMenuItem(value: e.key, child: Text(e.value)),
+                  ],
+                  onChanged: (v) =>
+                      setDialogState(() => pricingLevel = v ?? ''),
+                ),
+                _gap,
+                _dropdown<String>(
+                  label: 'النوع المرتبط',
+                  icon: Icons.link_outlined,
+                  value: linkedType,
+                  items: [
+                    for (final t in linkedTypes)
+                      DropdownMenuItem(
+                        value: t,
+                        child: Text(t.isEmpty ? 'بدون نوع مرتبط' : t),
+                      ),
+                  ],
+                  onChanged: (v) => setDialogState(() => linkedType = v ?? ''),
+                ),
+                _gap,
+                _textField(
+                  branchController,
+                  'الفرع',
+                  icon: Icons.store_outlined,
+                ),
+                _gap,
+                _textField(
+                  groupController,
+                  'المجموعة',
+                  icon: Icons.group_work_outlined,
+                ),
+                _gap,
+                _textField(
+                  phoneController,
+                  'الهاتف',
+                  icon: Icons.phone_outlined,
+                  keyboardType: TextInputType.phone,
+                ),
+                _gap,
+                _textField(
+                  addressController,
+                  'العنوان',
+                  icon: Icons.location_on_outlined,
+                ),
+                _gap,
+                _numField(
+                  minBalanceController,
+                  'الحد الأدنى للرصيد',
+                  icon: Icons.arrow_downward_outlined,
+                ),
+                _gap,
+                _numField(
+                  maxBalanceController,
+                  'الحد الأعلى للرصيد',
+                  icon: Icons.arrow_upward_outlined,
+                ),
+                _gap,
+                _textField(
+                  notesController,
+                  'ملاحظات',
+                  icon: Icons.notes_outlined,
+                ),
+                _switchTile(
+                  'إيقاف الحساب',
+                  isStopped,
+                  (v) => setDialogState(() => isStopped = v),
+                ),
               ],
-              onChanged: (v) => setDialogState(() {
-                parentCode = v ?? '';
-                // Inherit the parent's type; the user can still change it.
-                final parent = accounts
-                    .where((a) => a.code == parentCode)
-                    .firstOrNull;
-                if (parent != null) type = parent.type;
-              }),
             ),
             _errorText(error),
           ]),
@@ -394,12 +620,47 @@ class _AccountsScreenState extends State<AccountsScreen>
             ),
             FilledButton(
               onPressed: () {
+                final rank = _intOrZero(rankController.text);
+                final minBalance = _moneyOrZero(minBalanceController.text);
+                final maxBalance = _moneyOrZero(maxBalanceController.text);
+                if (codeController.text.trim().isEmpty ||
+                    nameController.text.trim().isEmpty) {
+                  setDialogState(() => error = 'رقم الحساب واسمه مطلوبان');
+                  return;
+                }
+                if (rank == null || minBalance == null || maxBalance == null) {
+                  setDialogState(
+                    () => error = 'تحقق من الرتبة والحد الأدنى والأعلى',
+                  );
+                  return;
+                }
+                if (minBalance > 0 &&
+                    maxBalance > 0 &&
+                    minBalance > maxBalance) {
+                  setDialogState(
+                    () => error = 'الحد الأدنى أكبر من الحد الأعلى',
+                  );
+                  return;
+                }
                 try {
                   widget.db.addAccount(
                     code: codeController.text,
                     nameAr: nameController.text,
                     type: type,
                     parentCode: parentCode,
+                    isGroup: isGroup,
+                    manualNo: manualNoController.text.trim(),
+                    rank: rank,
+                    pricingLevel: pricingLevel,
+                    linkedType: linkedType,
+                    branchName: branchController.text.trim(),
+                    groupName: groupController.text.trim(),
+                    phone: phoneController.text.trim(),
+                    address: addressController.text.trim(),
+                    minBalanceMinor: minBalance,
+                    maxBalanceMinor: maxBalance,
+                    notes: notesController.text.trim(),
+                    isStopped: isStopped,
                   );
                   Navigator.pop(ctx, true);
                 } catch (e) {
@@ -412,8 +673,9 @@ class _AccountsScreenState extends State<AccountsScreen>
         ),
       ),
     );
-    codeController.dispose();
-    nameController.dispose();
+    for (final c in controllers) {
+      c.dispose();
+    }
     if (saved == true && mounted) {
       _refresh();
       showOk(context, 'تمت إضافة الحساب');
@@ -774,6 +1036,12 @@ class _AccountsScreenState extends State<AccountsScreen>
     _ => sourceType,
   };
 
+  String _journalTypeLabel(String journalType) => switch (journalType) {
+    'periodic' => 'قيد دوري',
+    'currency_diff' => 'فروق عملة',
+    _ => 'قيد يومية',
+  };
+
   String _journalStatusLabel(String status) => switch (status) {
     'posted' => 'مرحّل',
     'reversed' => 'معكوس',
@@ -799,7 +1067,16 @@ class _AccountsScreenState extends State<AccountsScreen>
           title: Text(
             '${j.number}  ${j.memo.isEmpty ? _sourceLabel(j.sourceType) : j.memo}',
           ),
-          subtitle: Text('${j.date} • ${_sourceLabel(j.sourceType)}'),
+          subtitle: Text(
+            [
+              j.date,
+              _sourceLabel(j.sourceType),
+              _journalTypeLabel(j.journalType),
+              if (j.costCenter.isNotEmpty) 'مركز ${j.costCenter}',
+              if (j.branchName.isNotEmpty) j.branchName,
+              if (j.referenceNo.isNotEmpty) 'مرجع ${j.referenceNo}',
+            ].join(' • '),
+          ),
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -839,8 +1116,16 @@ class _AccountsScreenState extends State<AccountsScreen>
         title: Text('قيد ${journal.number}'),
         content: _dialogBody([
           Text(
-            '${journal.date} • ${_sourceLabel(journal.sourceType)}'
-            '${journal.memo.isEmpty ? '' : ' • ${journal.memo}'}',
+            [
+              journal.date,
+              _sourceLabel(journal.sourceType),
+              _journalTypeLabel(journal.journalType),
+              if (journal.costCenter.isNotEmpty)
+                'مركز تكلفة ${journal.costCenter}',
+              if (journal.branchName.isNotEmpty) journal.branchName,
+              if (journal.referenceNo.isNotEmpty) 'مرجع ${journal.referenceNo}',
+              if (journal.memo.isNotEmpty) journal.memo,
+            ].join(' • '),
           ),
           _gap,
           if (lines.isEmpty)
@@ -924,108 +1209,19 @@ class _AccountsScreenState extends State<AccountsScreen>
   Future<void> _manualJournalDialog() async {
     final accounts = widget.db
         .accounts(withBalances: false)
-        .where((a) => !a.isGroup)
+        .where((a) => !a.isGroup && !a.isStopped)
         .toList();
     if (accounts.length < 2) {
-      showError(context, StateError('أضف حسابين على الأقل أولاً'));
+      showError(context, StateError('أضف حسابين فرعيين على الأقل أولاً'));
       return;
     }
-    String pick(String preferred, String fallback) =>
-        accounts.any((a) => a.code == preferred) ? preferred : fallback;
-    var debitCode = pick(Acc.cash, accounts.first.code);
-    var creditCode = pick(Acc.operatingExpense, accounts.last.code);
-    if (creditCode == debitCode) {
-      creditCode = accounts.firstWhere((a) => a.code != debitCode).code;
-    }
-    var date = todayLabel();
-    final amountController = TextEditingController();
-    final memoController = TextEditingController();
-    String? error;
-    List<DropdownMenuItem<String>> accountItems() => [
-      for (final a in accounts)
-        DropdownMenuItem(value: a.code, child: Text('${a.code}  ${a.nameAr}')),
-    ];
-    final saved = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: const Text('قيد يدوي'),
-          content: _dialogBody([
-            DateField(
-              label: 'التاريخ',
-              value: date,
-              onChanged: (v) => setDialogState(() => date = v),
-            ),
-            _gap,
-            _dropdown<String>(
-              label: 'حساب مدين (من)',
-              icon: Icons.arrow_downward_outlined,
-              value: debitCode,
-              items: accountItems(),
-              onChanged: (v) =>
-                  setDialogState(() => debitCode = v ?? debitCode),
-            ),
-            _gap,
-            _dropdown<String>(
-              label: 'حساب دائن (إلى)',
-              icon: Icons.arrow_upward_outlined,
-              value: creditCode,
-              items: accountItems(),
-              onChanged: (v) =>
-                  setDialogState(() => creditCode = v ?? creditCode),
-            ),
-            _gap,
-            _numField(
-              amountController,
-              'المبلغ',
-              icon: Icons.payments_outlined,
-            ),
-            _gap,
-            _textField(memoController, 'البيان', icon: Icons.notes_outlined),
-            _errorText(error),
-          ]),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('إلغاء'),
-            ),
-            FilledButton(
-              onPressed: () {
-                final amount = _moneyOrZero(amountController.text);
-                if (amount == null || amount <= 0) {
-                  setDialogState(() => error = 'أدخل مبلغاً أكبر من صفر');
-                  return;
-                }
-                if (debitCode == creditCode) {
-                  setDialogState(
-                    () => error = 'حساب المدين والدائن لا يكونان نفس الحساب',
-                  );
-                  return;
-                }
-                try {
-                  widget.db.addManualJournal(
-                    date: date,
-                    debitAccountCode: debitCode,
-                    creditAccountCode: creditCode,
-                    amountMinor: amount,
-                    memo: memoController.text.trim(),
-                  );
-                  Navigator.pop(ctx, true);
-                } catch (e) {
-                  setDialogState(() => error = _errorMessage(e));
-                }
-              },
-              child: const Text('ترحيل القيد'),
-            ),
-          ],
-        ),
-      ),
+    final saved = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(builder: (_) => _JournalEntryScreen(db: widget.db)),
     );
-    amountController.dispose();
-    memoController.dispose();
     if (saved == true && mounted) {
       _refresh();
-      showOk(context, 'تم ترحيل القيد اليدوي');
+      showOk(context, 'تم ترحيل القيد');
     }
   }
 }
@@ -1035,6 +1231,386 @@ String _errorMessage(Object error) => error is StateError
     : error is ArgumentError
     ? '${error.message}'
     : '$error';
+
+// ---------------------------------------------------------------------------
+// Multi-line journal entry («عليكم» debit / «لكم» credit rows).
+// ---------------------------------------------------------------------------
+
+class _JournalLineRow {
+  _JournalLineRow(this.accountCode);
+  String? accountCode;
+  final memoController = TextEditingController();
+  final debitController = TextEditingController();
+  final creditController = TextEditingController();
+
+  int? get debit => _moneyOrZero(debitController.text);
+  int? get credit => _moneyOrZero(creditController.text);
+  bool get hasAmount => (debit ?? 0) > 0 || (credit ?? 0) > 0;
+  bool get isValid =>
+      debit != null &&
+      credit != null &&
+      !(debit! > 0 && credit! > 0) &&
+      (!hasAmount || accountCode != null);
+
+  void dispose() {
+    memoController.dispose();
+    debitController.dispose();
+    creditController.dispose();
+  }
+}
+
+class _JournalEntryScreen extends StatefulWidget {
+  const _JournalEntryScreen({required this.db});
+  final AlWafiDb db;
+
+  @override
+  State<_JournalEntryScreen> createState() => _JournalEntryScreenState();
+}
+
+class _JournalEntryScreenState extends State<_JournalEntryScreen> {
+  late final List<AccountInfo> _accounts;
+  late final List<_JournalLineRow> _lines;
+  String _date = todayLabel();
+  String _journalType = 'daily';
+  final _costCenterController = TextEditingController();
+  final _branchController = TextEditingController();
+  final _referenceController = TextEditingController();
+  final _memoController = TextEditingController();
+  String? _error;
+
+  String get _debitLabel => widget.db.setting('debit_label', 'عليكم');
+  String get _creditLabel => widget.db.setting('credit_label', 'لكم');
+
+  @override
+  void initState() {
+    super.initState();
+    _accounts = widget.db
+        .accounts(withBalances: false)
+        .where((a) => !a.isGroup && !a.isStopped)
+        .toList();
+    String? pick(String preferred, int fallbackIndex) =>
+        _accounts.any((a) => a.code == preferred)
+        ? preferred
+        : (_accounts.isEmpty ? null : _accounts[fallbackIndex].code);
+    _lines = [
+      _JournalLineRow(pick(Acc.operatingExpense, 0)),
+      _JournalLineRow(pick(Acc.cash, _accounts.length - 1)),
+    ];
+  }
+
+  @override
+  void dispose() {
+    for (final l in _lines) {
+      l.dispose();
+    }
+    _costCenterController.dispose();
+    _branchController.dispose();
+    _referenceController.dispose();
+    _memoController.dispose();
+    super.dispose();
+  }
+
+  int get _totalDebit => _lines.fold(0, (sum, l) => sum + (l.debit ?? 0));
+  int get _totalCredit => _lines.fold(0, (sum, l) => sum + (l.credit ?? 0));
+  int get _effectiveLines => _lines.where((l) => l.hasAmount).length;
+  bool get _balanced =>
+      _totalDebit > 0 &&
+      _totalDebit == _totalCredit &&
+      _effectiveLines >= 2 &&
+      _lines.every((l) => l.isValid);
+
+  String _accountLabel(String? code) {
+    final a = _accounts.where((x) => x.code == code).firstOrNull;
+    return a == null ? 'اختر الحساب' : '${a.code}  ${a.nameAr}';
+  }
+
+  Future<void> _pickAccount(_JournalLineRow row) async {
+    var search = '';
+    final picked = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          final matches = _accounts
+              .where(
+                (a) => _matchesAnyWord(
+                  '${a.nameAr} ${a.code} ${a.manualNo} ${a.phone}',
+                  search,
+                ),
+              )
+              .toList();
+          return AlertDialog(
+            title: const Text('اختر الحساب'),
+            content: SizedBox(
+              width: 420,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    autofocus: true,
+                    onChanged: (v) => setDialogState(() => search = v),
+                    decoration: fieldDeco(
+                      'بحث بالاسم أو الرقم أو الهاتف',
+                      icon: Icons.search,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Flexible(
+                    child: matches.isEmpty
+                        ? const Padding(
+                            padding: EdgeInsets.all(16),
+                            child: Text('لا توجد حسابات مطابقة'),
+                          )
+                        : ListView.builder(
+                            shrinkWrap: true,
+                            itemCount: matches.length,
+                            itemBuilder: (_, i) {
+                              final a = matches[i];
+                              return ListTile(
+                                dense: true,
+                                title: Text('${a.code}  ${a.nameAr}'),
+                                subtitle: Text(
+                                  [
+                                    a.typeLabelAr,
+                                    if (a.manualNo.isNotEmpty)
+                                      'يدوي ${a.manualNo}',
+                                    if (a.phone.isNotEmpty) a.phone,
+                                  ].join(' • '),
+                                ),
+                                onTap: () => Navigator.pop(ctx, a.code),
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('إلغاء'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (picked != null && mounted) {
+      setState(() => row.accountCode = picked);
+    }
+  }
+
+  void _save() {
+    if (!_balanced) {
+      setState(
+        () => _error =
+            'القيد غير متوازن أو ناقص: تحقق من الحسابات والمبالغ في كل سطر',
+      );
+      return;
+    }
+    try {
+      widget.db.addJournalLines(
+        date: _date,
+        lines: [
+          for (final l in _lines.where((l) => l.hasAmount))
+            JournalLineDraft(
+              accountCode: l.accountCode!,
+              debitMinor: l.debit ?? 0,
+              creditMinor: l.credit ?? 0,
+              memo: l.memoController.text.trim(),
+            ),
+        ],
+        memo: _memoController.text.trim(),
+        costCenter: _costCenterController.text.trim(),
+        branchName: _branchController.text.trim(),
+        referenceNo: _referenceController.text.trim(),
+        journalType: _journalType,
+      );
+      Navigator.pop(context, true);
+    } catch (e) {
+      setState(() => _error = _errorMessage(e));
+    }
+  }
+
+  Widget _lineCard(int index) {
+    final row = _lines[index];
+    final bothSides = (row.debit ?? 0) > 0 && (row.credit ?? 0) > 0;
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: InkWell(
+                    onTap: () => _pickAccount(row),
+                    child: InputDecorator(
+                      decoration: fieldDeco(
+                        'الحساب',
+                        icon: Icons.account_balance_wallet_outlined,
+                      ),
+                      child: Text(
+                        _accountLabel(row.accountCode),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'حذف السطر',
+                  icon: const Icon(Icons.delete_outline, color: Colors.red),
+                  onPressed: _lines.length <= 2
+                      ? null
+                      : () => setState(() {
+                          _lines.removeAt(index).dispose();
+                        }),
+                ),
+              ],
+            ),
+            _gap,
+            _textField(
+              row.memoController,
+              'البيان',
+              icon: Icons.notes_outlined,
+            ),
+            _gap,
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: row.debitController,
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
+                    decoration: fieldDeco(
+                      '$_debitLabel (مدين)',
+                      icon: Icons.arrow_downward_outlined,
+                    ),
+                    onChanged: (_) => setState(() {}),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: TextField(
+                    controller: row.creditController,
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
+                    decoration: fieldDeco(
+                      '$_creditLabel (دائن)',
+                      icon: Icons.arrow_upward_outlined,
+                    ),
+                    onChanged: (_) => setState(() {}),
+                  ),
+                ),
+              ],
+            ),
+            if (bothSides)
+              const Padding(
+                padding: EdgeInsets.only(top: 8),
+                child: Text(
+                  'السطر الواحد مدين أو دائن، لا الاثنان معاً',
+                  style: TextStyle(color: Colors.red),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final diff = _totalDebit - _totalCredit;
+    return Scaffold(
+      appBar: AppBar(title: const Text('قيد يومية جديد')),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+        children: [
+          DateField(
+            label: 'التاريخ',
+            value: _date,
+            onChanged: (v) => setState(() => _date = v),
+          ),
+          _gap,
+          _dropdown<String>(
+            label: 'نوع القيد',
+            icon: Icons.menu_book_outlined,
+            value: _journalType,
+            items: const [
+              DropdownMenuItem(value: 'daily', child: Text('يومية')),
+              DropdownMenuItem(value: 'periodic', child: Text('دوري')),
+              DropdownMenuItem(
+                value: 'currency_diff',
+                child: Text('فروق عملة'),
+              ),
+            ],
+            onChanged: (v) => setState(() => _journalType = v ?? 'daily'),
+          ),
+          _gap,
+          _textField(
+            _costCenterController,
+            'مركز التكلفة',
+            icon: Icons.pie_chart_outline,
+          ),
+          _gap,
+          _textField(_branchController, 'الفرع', icon: Icons.store_outlined),
+          _gap,
+          _textField(_referenceController, 'المرجع', icon: Icons.tag_outlined),
+          _gap,
+          _textField(
+            _memoController,
+            'البيان العام',
+            icon: Icons.notes_outlined,
+          ),
+          const SectionTitle('سطور القيد'),
+          for (var i = 0; i < _lines.length; i++) _lineCard(i),
+          OutlinedButton.icon(
+            onPressed: () => setState(() => _lines.add(_JournalLineRow(null))),
+            icon: const Icon(Icons.add),
+            label: const Text('إضافة سطر'),
+          ),
+          _errorText(_error),
+        ],
+      ),
+      bottomNavigationBar: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text('إجمالي $_debitLabel: ${money(_totalDebit)}'),
+                  Text('إجمالي $_creditLabel: ${money(_totalCredit)}'),
+                  Text(
+                    'الفرق: ${money(diff.abs())}',
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      color: diff == 0 && _totalDebit > 0
+                          ? Colors.green.shade700
+                          : Colors.red.shade700,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              FilledButton.icon(
+                onPressed: _balanced ? _save : null,
+                icon: const Icon(Icons.post_add_outlined),
+                label: const Text('ترحيل القيد'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Inventory: items, warehouses, groups, opening stock, valuation.
@@ -1052,6 +1628,8 @@ class _InventoryScreenState extends State<InventoryScreen>
     with SingleTickerProviderStateMixin {
   late final TabController _tabs;
   String _itemSearch = '';
+  String _itemSort = 'name'; // name qty salePrice itemNo
+  bool _itemSortAsc = true;
 
   // Opening-stock form state.
   String? _openingItemId;
@@ -1131,21 +1709,77 @@ class _InventoryScreenState extends State<InventoryScreen>
 
   // ---- items --------------------------------------------------------------
 
+  int _compareItems(ItemInfo a, ItemInfo b) {
+    final result = switch (_itemSort) {
+      'qty' => a.qtyMilli.compareTo(b.qtyMilli),
+      'salePrice' => a.salePriceMinor.compareTo(b.salePriceMinor),
+      'itemNo' => _compareItemNo(a.itemNo, b.itemNo),
+      _ => a.name.compareTo(b.name),
+    };
+    return _itemSortAsc ? result : -result;
+  }
+
+  int _compareItemNo(String a, String b) {
+    final ai = int.tryParse(a.trim());
+    final bi = int.tryParse(b.trim());
+    if (ai != null && bi != null) return ai.compareTo(bi);
+    if (a.isEmpty && b.isNotEmpty) return 1;
+    if (b.isEmpty && a.isNotEmpty) return -1;
+    return a.compareTo(b);
+  }
+
   Widget _itemsTab() {
-    final items = widget.db
-        .items(limit: 1000)
-        .where(
-          (i) => _matchesAnyWord(
-            '${i.name} ${i.barcode} ${i.groupName}',
-            _itemSearch,
-          ),
-        )
-        .toList();
+    final items =
+        widget.db
+            .items(limit: 1000)
+            .where(
+              (i) => _matchesAnyWord(
+                '${i.name} ${i.nameEn} ${i.itemNo} ${i.barcode} '
+                '${i.extraBarcodes} ${i.groupName}',
+                _itemSearch,
+              ),
+            )
+            .toList()
+          ..sort(_compareItems);
     return Column(
       children: [
         SearchField(
-          hint: 'بحث بأي كلمة من الاسم أو الباركود أو المجموعة',
+          hint: 'بحث بالاسم أو الإنجليزي أو رقم البند أو الباركود',
           onChanged: (v) => setState(() => _itemSearch = v),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+          child: Row(
+            children: [
+              Expanded(
+                child: _dropdown<String>(
+                  label: 'الترتيب',
+                  icon: Icons.sort_outlined,
+                  value: _itemSort,
+                  items: const [
+                    DropdownMenuItem(value: 'name', child: Text('الاسم')),
+                    DropdownMenuItem(value: 'qty', child: Text('الكمية')),
+                    DropdownMenuItem(
+                      value: 'salePrice',
+                      child: Text('سعر البيع'),
+                    ),
+                    DropdownMenuItem(value: 'itemNo', child: Text('رقم البند')),
+                  ],
+                  onChanged: (v) => setState(() => _itemSort = v ?? _itemSort),
+                ),
+              ),
+              IconButton(
+                tooltip: _itemSortAsc ? 'صاعد' : 'نازل',
+                icon: Icon(
+                  _itemSortAsc
+                      ? Icons.arrow_upward_outlined
+                      : Icons.arrow_downward_outlined,
+                ),
+                onPressed: () => setState(() => _itemSortAsc = !_itemSortAsc),
+              ),
+              Text(_itemSortAsc ? 'صاعد' : 'نازل'),
+            ],
+          ),
         ),
         Expanded(
           child: items.isEmpty
@@ -1161,24 +1795,39 @@ class _InventoryScreenState extends State<InventoryScreen>
                     final low =
                         item.minQtyMilli > 0 &&
                         item.qtyMilli <= item.minQtyMilli;
+                    final negative = item.qtyMilli < 0;
                     return ListTile(
                       leading: Icon(
-                        low
+                        negative || low
                             ? Icons.warning_amber_outlined
                             : Icons.inventory_2_outlined,
-                        color: low ? Colors.red : null,
+                        color: negative || low ? Colors.red : null,
                       ),
-                      title: Text(item.name),
+                      title: Text(
+                        [
+                          if (item.itemNo.isNotEmpty) item.itemNo,
+                          item.name,
+                          if (item.nameEn.isNotEmpty) item.nameEn,
+                        ].join('  '),
+                        style: TextStyle(
+                          color: item.isStopped ? Colors.grey : null,
+                        ),
+                      ),
                       subtitle: Text(
                         [
+                          if (item.itemType == 'service') 'خدمة',
                           if (item.groupName.isNotEmpty) item.groupName,
                           if (item.barcode.isNotEmpty) 'باركود ${item.barcode}',
                           'بيع ${money(item.salePriceMinor)}',
+                          if (item.minSalePriceMinor > 0)
+                            'أقل بيع ${money(item.minSalePriceMinor)}',
                           'جملة ${money(item.wholesalePriceMinor)}',
                           'شراء ${money(item.purchasePriceMinor)}',
                           'متوسط تكلفة ${money(item.avgCostMinor)}',
-                          if (low)
+                          if (item.shelf.isNotEmpty) 'رف ${item.shelf}',
+                          if (low && !negative)
                             'تنبيه: بلغ الحد الأدنى ${formatQtyMilli(item.minQtyMilli)}',
+                          if (item.isStopped) 'موقوف',
                         ].join(' • '),
                       ),
                       trailing: Row(
@@ -1187,12 +1836,15 @@ class _InventoryScreenState extends State<InventoryScreen>
                           Column(
                             mainAxisAlignment: MainAxisAlignment.center,
                             crossAxisAlignment: CrossAxisAlignment.end,
+                            mainAxisSize: MainAxisSize.min,
                             children: [
                               Text(
                                 '${formatQtyMilli(item.qtyMilli)} ${item.unitName}',
                                 style: TextStyle(
                                   fontWeight: FontWeight.bold,
-                                  color: low ? Colors.red.shade700 : null,
+                                  color: negative || low
+                                      ? Colors.red.shade700
+                                      : null,
                                 ),
                               ),
                               const Text(
@@ -1201,15 +1853,25 @@ class _InventoryScreenState extends State<InventoryScreen>
                               ),
                             ],
                           ),
+                          IconButton(
+                            tooltip: 'الوحدات',
+                            icon: const Icon(Icons.straighten_outlined),
+                            onPressed: () => _openItemUnits(item),
+                          ),
                           PopupMenuButton<String>(
                             onSelected: (action) {
                               if (action == 'edit') _itemDialog(item: item);
+                              if (action == 'units') _openItemUnits(item);
                               if (action == 'delete') _deleteItem(item);
                             },
                             itemBuilder: (_) => const [
                               PopupMenuItem(
                                 value: 'edit',
                                 child: Text('تعديل'),
+                              ),
+                              PopupMenuItem(
+                                value: 'units',
+                                child: Text('الوحدات'),
                               ),
                               PopupMenuItem(
                                 value: 'delete',
@@ -1228,6 +1890,16 @@ class _InventoryScreenState extends State<InventoryScreen>
     );
   }
 
+  Future<void> _openItemUnits(ItemInfo item) async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => _ItemUnitsScreen(db: widget.db, item: item),
+      ),
+    );
+    _refresh();
+  }
+
   Future<void> _itemDialog({ItemInfo? item}) async {
     final isNew = item == null;
     var groups = widget.db.itemGroups();
@@ -1235,24 +1907,82 @@ class _InventoryScreenState extends State<InventoryScreen>
     if (groupId != null && !groups.any((g) => g.id == groupId)) {
       groupId = null;
     }
+    final currencies = widget.db.currencies();
+    final currencyCodes = <String>{
+      for (final c in currencies) c.code,
+      item?.saleCurrency ?? 'YER',
+      item?.purchaseCurrency ?? 'YER',
+    }.toList();
+    String currencyLabel(String code) {
+      final c = currencies.where((x) => x.code == code).firstOrNull;
+      return c == null ? code : '${c.code}  ${c.nameAr}';
+    }
+
     final nameController = TextEditingController(text: item?.name ?? '');
+    final nameEnController = TextEditingController(text: item?.nameEn ?? '');
+    final itemNoController = TextEditingController(text: item?.itemNo ?? '');
     final barcodeController = TextEditingController(text: item?.barcode ?? '');
+    final extraBarcodesController = TextEditingController(
+      text: item?.extraBarcodes ?? '',
+    );
     final unitController = TextEditingController(text: item?.unitName ?? 'حبة');
-    String priceText(int minor) => minor == 0 ? '' : formatMinor(minor);
     final saleController = TextEditingController(
-      text: priceText(item?.salePriceMinor ?? 0),
+      text: _priceText(item?.salePriceMinor ?? 0),
     );
     final wholesaleController = TextEditingController(
-      text: priceText(item?.wholesalePriceMinor ?? 0),
+      text: _priceText(item?.wholesalePriceMinor ?? 0),
     );
     final purchaseController = TextEditingController(
-      text: priceText(item?.purchasePriceMinor ?? 0),
+      text: _priceText(item?.purchasePriceMinor ?? 0),
+    );
+    final minSaleController = TextEditingController(
+      text: _priceText(item?.minSalePriceMinor ?? 0),
+    );
+    final maxSaleController = TextEditingController(
+      text: _priceText(item?.maxSalePriceMinor ?? 0),
+    );
+    final specialController = TextEditingController(
+      text: _priceText(item?.specialPriceMinor ?? 0),
+    );
+    final shelfController = TextEditingController(text: item?.shelf ?? '');
+    final profitController = TextEditingController(
+      text: item == null || item.profitBps == 0
+          ? ''
+          : formatMinor(item.profitBps),
+    );
+    final defaultQtyController = TextEditingController(
+      text: formatQtyMilli(item?.defaultQtyMilli ?? 1000),
     );
     final minQtyController = TextEditingController(
       text: item == null || item.minQtyMilli == 0
           ? ''
           : formatQtyMilli(item.minQtyMilli),
     );
+    final controllers = [
+      nameController,
+      nameEnController,
+      itemNoController,
+      barcodeController,
+      extraBarcodesController,
+      unitController,
+      saleController,
+      wholesaleController,
+      purchaseController,
+      minSaleController,
+      maxSaleController,
+      specialController,
+      shelfController,
+      profitController,
+      defaultQtyController,
+      minQtyController,
+    ];
+    var saleCurrency = item?.saleCurrency ?? 'YER';
+    var purchaseCurrency = item?.purchaseCurrency ?? 'YER';
+    var itemType = item?.itemType ?? 'goods';
+    var expiryDate = item?.expiryDate ?? '';
+    var isStopped = item?.isStopped ?? false;
+    var allowBelowCost = item?.allowBelowCost ?? false;
+    var allowNegative = item?.allowNegative ?? false;
     String? error;
     final saved = await showDialog<bool>(
       context: context,
@@ -1320,7 +2050,7 @@ class _InventoryScreenState extends State<InventoryScreen>
             _gap,
             _textField(
               unitController,
-              'الوحدة',
+              'الوحدة الأساسية',
               icon: Icons.straighten_outlined,
               hint: 'حبة، كرتون، كيلو…',
             ),
@@ -1345,6 +2075,139 @@ class _InventoryScreenState extends State<InventoryScreen>
               icon: Icons.notifications_outlined,
               hint: '0 = بلا تنبيه',
             ),
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              title: const Text('حقول إضافية'),
+              childrenPadding: const EdgeInsets.only(bottom: 8),
+              children: [
+                _textField(
+                  nameEnController,
+                  'الاسم الإنجليزي',
+                  icon: Icons.language_outlined,
+                ),
+                _gap,
+                _textField(
+                  itemNoController,
+                  'رقم البند',
+                  icon: Icons.pin_outlined,
+                ),
+                _gap,
+                _textField(
+                  extraBarcodesController,
+                  'باركودات إضافية',
+                  icon: Icons.qr_code_2_outlined,
+                  hint: 'افصل بينها بمسافة أو فاصلة',
+                ),
+                _gap,
+                _dropdown<String>(
+                  label: 'عملة البيع',
+                  icon: Icons.payments_outlined,
+                  value: saleCurrency,
+                  items: [
+                    for (final code in currencyCodes)
+                      DropdownMenuItem(
+                        value: code,
+                        child: Text(currencyLabel(code)),
+                      ),
+                  ],
+                  onChanged: (v) =>
+                      setDialogState(() => saleCurrency = v ?? saleCurrency),
+                ),
+                _gap,
+                _dropdown<String>(
+                  label: 'عملة الشراء',
+                  icon: Icons.payments_outlined,
+                  value: purchaseCurrency,
+                  items: [
+                    for (final code in currencyCodes)
+                      DropdownMenuItem(
+                        value: code,
+                        child: Text(currencyLabel(code)),
+                      ),
+                  ],
+                  onChanged: (v) => setDialogState(
+                    () => purchaseCurrency = v ?? purchaseCurrency,
+                  ),
+                ),
+                _gap,
+                _numField(
+                  minSaleController,
+                  'أقل سعر بيع',
+                  icon: Icons.arrow_downward_outlined,
+                ),
+                _gap,
+                _numField(
+                  maxSaleController,
+                  'أعلى سعر بيع',
+                  icon: Icons.arrow_upward_outlined,
+                ),
+                _gap,
+                _numField(
+                  specialController,
+                  'السعر الخاص',
+                  icon: Icons.star_outline,
+                ),
+                _gap,
+                _textField(shelfController, 'الرف', icon: Icons.shelves),
+                _gap,
+                _dropdown<String>(
+                  label: 'نوع الصنف',
+                  icon: Icons.category_outlined,
+                  value: itemType,
+                  items: const [
+                    DropdownMenuItem(value: 'goods', child: Text('سلعي')),
+                    DropdownMenuItem(value: 'service', child: Text('خدمة')),
+                  ],
+                  onChanged: (v) =>
+                      setDialogState(() => itemType = v ?? itemType),
+                ),
+                _gap,
+                Row(
+                  children: [
+                    Expanded(
+                      child: DateField(
+                        label: 'تاريخ الانتهاء',
+                        value: expiryDate.isEmpty ? 'بدون تاريخ' : expiryDate,
+                        onChanged: (v) => setDialogState(() => expiryDate = v),
+                      ),
+                    ),
+                    if (expiryDate.isNotEmpty)
+                      IconButton(
+                        tooltip: 'مسح تاريخ الانتهاء',
+                        icon: const Icon(Icons.clear),
+                        onPressed: () => setDialogState(() => expiryDate = ''),
+                      ),
+                  ],
+                ),
+                _gap,
+                _numField(
+                  profitController,
+                  'نسبة الربح %',
+                  icon: Icons.percent_outlined,
+                ),
+                _gap,
+                _numField(
+                  defaultQtyController,
+                  'الكمية الافتراضية',
+                  icon: Icons.numbers_outlined,
+                ),
+                _switchTile(
+                  'إيقاف الصنف',
+                  isStopped,
+                  (v) => setDialogState(() => isStopped = v),
+                ),
+                _switchTile(
+                  'السماح بالبيع أقل من التكلفة',
+                  allowBelowCost,
+                  (v) => setDialogState(() => allowBelowCost = v),
+                ),
+                _switchTile(
+                  'السماح بكميات سالبة',
+                  allowNegative,
+                  (v) => setDialogState(() => allowNegative = v),
+                ),
+              ],
+            ),
             _errorText(error),
           ]),
           actions: [
@@ -1357,7 +2220,14 @@ class _InventoryScreenState extends State<InventoryScreen>
                 final sale = _moneyOrZero(saleController.text);
                 final wholesale = _moneyOrZero(wholesaleController.text);
                 final purchase = _moneyOrZero(purchaseController.text);
+                final minSale = _moneyOrZero(minSaleController.text);
+                final maxSale = _moneyOrZero(maxSaleController.text);
+                final special = _moneyOrZero(specialController.text);
                 final minQty = _qtyOrZero(minQtyController.text);
+                final defaultQty = _qtyOrZero(defaultQtyController.text);
+                final profitBps = profitController.text.trim().isEmpty
+                    ? 0
+                    : parsePercentToBps(profitController.text);
                 if (nameController.text.trim().isEmpty) {
                   setDialogState(() => error = 'اسم الصنف مطلوب');
                   return;
@@ -1365,8 +2235,22 @@ class _InventoryScreenState extends State<InventoryScreen>
                 if (sale == null ||
                     wholesale == null ||
                     purchase == null ||
-                    minQty == null) {
-                  setDialogState(() => error = 'تحقق من الأسعار والحد الأدنى');
+                    minSale == null ||
+                    maxSale == null ||
+                    special == null ||
+                    minQty == null ||
+                    defaultQty == null ||
+                    profitBps == null ||
+                    profitBps < 0) {
+                  setDialogState(
+                    () => error = 'تحقق من الأسعار والكميات ونسبة الربح',
+                  );
+                  return;
+                }
+                if (minSale > 0 && maxSale > 0 && minSale > maxSale) {
+                  setDialogState(
+                    () => error = 'أقل سعر بيع أكبر من أعلى سعر بيع',
+                  );
                   return;
                 }
                 try {
@@ -1382,6 +2266,22 @@ class _InventoryScreenState extends State<InventoryScreen>
                     wholesalePriceMinor: wholesale,
                     purchasePriceMinor: purchase,
                     minQtyMilli: minQty,
+                    nameEn: nameEnController.text.trim(),
+                    itemNo: itemNoController.text.trim(),
+                    extraBarcodes: extraBarcodesController.text.trim(),
+                    saleCurrency: saleCurrency,
+                    purchaseCurrency: purchaseCurrency,
+                    minSalePriceMinor: minSale,
+                    maxSalePriceMinor: maxSale,
+                    specialPriceMinor: special,
+                    shelf: shelfController.text.trim(),
+                    itemType: itemType,
+                    isStopped: isStopped,
+                    allowBelowCost: allowBelowCost,
+                    allowNegative: allowNegative,
+                    defaultQtyMilli: defaultQty == 0 ? 1000 : defaultQty,
+                    profitBps: profitBps,
+                    expiryDate: expiryDate,
                   );
                   Navigator.pop(ctx, true);
                 } catch (e) {
@@ -1394,13 +2294,9 @@ class _InventoryScreenState extends State<InventoryScreen>
         ),
       ),
     );
-    nameController.dispose();
-    barcodeController.dispose();
-    unitController.dispose();
-    saleController.dispose();
-    wholesaleController.dispose();
-    purchaseController.dispose();
-    minQtyController.dispose();
+    for (final c in controllers) {
+      c.dispose();
+    }
     if (saved == true && mounted) {
       _refresh();
       showOk(context, isNew ? 'تمت إضافة الصنف' : 'تم حفظ التعديل');
@@ -1704,6 +2600,458 @@ class _InventoryScreenState extends State<InventoryScreen>
           ),
         ),
       ],
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Item units (packaging units with their own pricing).
+// ---------------------------------------------------------------------------
+
+class _ItemUnitsScreen extends StatefulWidget {
+  const _ItemUnitsScreen({required this.db, required this.item});
+  final AlWafiDb db;
+  final ItemInfo item;
+
+  @override
+  State<_ItemUnitsScreen> createState() => _ItemUnitsScreenState();
+}
+
+class _ItemUnitsScreenState extends State<_ItemUnitsScreen> {
+  void _refresh() {
+    if (mounted) setState(() {});
+  }
+
+  /// Base-item price scaled by the unit factor (minor units, rounded).
+  int _scaled(int baseMinor, int factorMilli) =>
+      divRound(baseMinor * factorMilli, 1000);
+
+  Future<void> _distributePricing(List<ItemUnit> units) async {
+    if (units.isEmpty) return;
+    final ok = await confirmDialog(
+      context,
+      'توزيع التسعيرة تلقائياً',
+      'حساب أسعار كل وحدة من أسعار الصنف الأساسية × معامل العبوة؟ '
+          'سيستبدل هذا الأسعار الحالية للوحدات.',
+    );
+    if (!ok || !mounted) return;
+    try {
+      final item = widget.item;
+      for (final u in units) {
+        widget.db.saveItemUnit(
+          id: u.id,
+          itemId: u.itemId,
+          unitName: u.unitName,
+          factorMilli: u.factorMilli,
+          purchasePriceMinor: _scaled(item.purchasePriceMinor, u.factorMilli),
+          minSalePriceMinor: _scaled(item.minSalePriceMinor, u.factorMilli),
+          salePriceMinor: _scaled(item.salePriceMinor, u.factorMilli),
+          wholesalePriceMinor: _scaled(item.wholesalePriceMinor, u.factorMilli),
+          specialPriceMinor: _scaled(item.specialPriceMinor, u.factorMilli),
+          maxSalePriceMinor: _scaled(item.maxSalePriceMinor, u.factorMilli),
+          barcode: u.barcode,
+          extraBarcodes: u.extraBarcodes,
+          forStock: u.forStock,
+          forPurchase: u.forPurchase,
+          forSale: u.forSale,
+        );
+      }
+      _refresh();
+      if (mounted) showOk(context, 'تم توزيع التسعيرة على الوحدات');
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
+
+  Future<void> _deleteUnit(ItemUnit unit) async {
+    final ok = await confirmDialog(
+      context,
+      'حذف وحدة',
+      'حذف وحدة «${unit.unitName}» من «${widget.item.name}»؟',
+    );
+    if (!ok || !mounted) return;
+    try {
+      widget.db.deleteItemUnit(unit.id);
+      _refresh();
+      if (mounted) showOk(context, 'تم حذف الوحدة');
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
+
+  Future<void> _unitDialog({ItemUnit? unit}) async {
+    final isNew = unit == null;
+    final item = widget.item;
+    final nameController = TextEditingController(text: unit?.unitName ?? '');
+    final factorController = TextEditingController(
+      text: unit == null ? '' : formatQtyMilli(unit.factorMilli),
+    );
+    final purchaseController = TextEditingController(
+      text: _priceText(unit?.purchasePriceMinor ?? 0),
+    );
+    final minSaleController = TextEditingController(
+      text: _priceText(unit?.minSalePriceMinor ?? 0),
+    );
+    final saleController = TextEditingController(
+      text: _priceText(unit?.salePriceMinor ?? 0),
+    );
+    final wholesaleController = TextEditingController(
+      text: _priceText(unit?.wholesalePriceMinor ?? 0),
+    );
+    final specialController = TextEditingController(
+      text: _priceText(unit?.specialPriceMinor ?? 0),
+    );
+    final maxSaleController = TextEditingController(
+      text: _priceText(unit?.maxSalePriceMinor ?? 0),
+    );
+    final barcodeController = TextEditingController(text: unit?.barcode ?? '');
+    final extraBarcodesController = TextEditingController(
+      text: unit?.extraBarcodes ?? '',
+    );
+    final controllers = [
+      nameController,
+      factorController,
+      purchaseController,
+      minSaleController,
+      saleController,
+      wholesaleController,
+      specialController,
+      maxSaleController,
+      barcodeController,
+      extraBarcodesController,
+    ];
+    var forStock = unit?.forStock ?? true;
+    var forPurchase = unit?.forPurchase ?? true;
+    var forSale = unit?.forSale ?? true;
+    String? error;
+
+    // Fills only the price fields left at zero: base price x factor.
+    void fillZeroPrices(void Function(void Function()) setDialogState) {
+      final factor = _qtyOrZero(factorController.text) ?? 0;
+      if (factor <= 0) {
+        setDialogState(() => error = 'أدخل معامل العبوة أولاً');
+        return;
+      }
+      void fill(TextEditingController c, int baseMinor) {
+        if ((_moneyOrZero(c.text) ?? 0) == 0 && baseMinor > 0) {
+          c.text = formatMinor(_scaled(baseMinor, factor));
+        }
+      }
+
+      setDialogState(() {
+        error = null;
+        fill(purchaseController, item.purchasePriceMinor);
+        fill(minSaleController, item.minSalePriceMinor);
+        fill(saleController, item.salePriceMinor);
+        fill(wholesaleController, item.wholesalePriceMinor);
+        fill(specialController, item.specialPriceMinor);
+        fill(maxSaleController, item.maxSalePriceMinor);
+      });
+    }
+
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: Text(isNew ? 'وحدة جديدة' : 'تعديل وحدة'),
+          content: _dialogBody([
+            Text(
+              '${item.name} • الوحدة الأساسية: ${item.unitName}',
+              style: const TextStyle(fontWeight: FontWeight.bold),
+            ),
+            _gap,
+            _textField(
+              nameController,
+              'اسم الوحدة',
+              icon: Icons.straighten_outlined,
+              hint: 'كرتون، درزن، علبة…',
+            ),
+            _gap,
+            _numField(
+              factorController,
+              'معامل العبوة (كم وحدة أساسية فيها)',
+              icon: Icons.numbers_outlined,
+              hint: 'مثال: 12',
+            ),
+            _gap,
+            OutlinedButton.icon(
+              onPressed: () => fillZeroPrices(setDialogState),
+              icon: const Icon(Icons.auto_fix_high_outlined),
+              label: const Text('توزيع التسعيرة تلقائياً'),
+            ),
+            const Padding(
+              padding: EdgeInsets.only(top: 4),
+              child: Text(
+                'يملأ الأسعار المتروكة صفراً: سعر الأساسي × المعامل، '
+                'ويحدث ذلك تلقائياً عند إضافة وحدة جديدة أيضاً.',
+                style: TextStyle(fontSize: 12),
+              ),
+            ),
+            _gap,
+            _numField(
+              purchaseController,
+              'سعر الشراء',
+              icon: Icons.shopping_cart_outlined,
+            ),
+            _gap,
+            _numField(
+              minSaleController,
+              'أقل سعر بيع',
+              icon: Icons.arrow_downward_outlined,
+            ),
+            _gap,
+            _numField(saleController, 'سعر البيع', icon: Icons.sell_outlined),
+            _gap,
+            _numField(
+              wholesaleController,
+              'سعر الجملة',
+              icon: Icons.storefront_outlined,
+            ),
+            _gap,
+            _numField(
+              specialController,
+              'السعر الخاص',
+              icon: Icons.star_outline,
+            ),
+            _gap,
+            _numField(
+              maxSaleController,
+              'أعلى سعر بيع',
+              icon: Icons.arrow_upward_outlined,
+            ),
+            _gap,
+            _textField(
+              barcodeController,
+              'الباركود',
+              icon: Icons.qr_code_2_outlined,
+            ),
+            _gap,
+            _textField(
+              extraBarcodesController,
+              'باركودات إضافية',
+              icon: Icons.qr_code_2_outlined,
+            ),
+            _switchTile(
+              'للمخزون',
+              forStock,
+              (v) => setDialogState(() => forStock = v),
+            ),
+            _switchTile(
+              'للمشتريات',
+              forPurchase,
+              (v) => setDialogState(() => forPurchase = v),
+            ),
+            _switchTile(
+              'للمبيعات',
+              forSale,
+              (v) => setDialogState(() => forSale = v),
+            ),
+            _errorText(error),
+          ]),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('إلغاء'),
+            ),
+            FilledButton(
+              onPressed: () {
+                final factor = _qtyOrZero(factorController.text);
+                var purchase = _moneyOrZero(purchaseController.text);
+                var minSale = _moneyOrZero(minSaleController.text);
+                var sale = _moneyOrZero(saleController.text);
+                var wholesale = _moneyOrZero(wholesaleController.text);
+                var special = _moneyOrZero(specialController.text);
+                var maxSale = _moneyOrZero(maxSaleController.text);
+                if (nameController.text.trim().isEmpty) {
+                  setDialogState(() => error = 'اسم الوحدة مطلوب');
+                  return;
+                }
+                if (factor == null || factor <= 0) {
+                  setDialogState(
+                    () => error = 'معامل العبوة يجب أن يكون أكبر من صفر',
+                  );
+                  return;
+                }
+                if (purchase == null ||
+                    minSale == null ||
+                    sale == null ||
+                    wholesale == null ||
+                    special == null ||
+                    maxSale == null) {
+                  setDialogState(() => error = 'تحقق من الأسعار');
+                  return;
+                }
+                if (isNew) {
+                  // Auto-pricing on add: zero prices come from the base unit.
+                  if (purchase == 0) {
+                    purchase = _scaled(item.purchasePriceMinor, factor);
+                  }
+                  if (minSale == 0) {
+                    minSale = _scaled(item.minSalePriceMinor, factor);
+                  }
+                  if (sale == 0) sale = _scaled(item.salePriceMinor, factor);
+                  if (wholesale == 0) {
+                    wholesale = _scaled(item.wholesalePriceMinor, factor);
+                  }
+                  if (special == 0) {
+                    special = _scaled(item.specialPriceMinor, factor);
+                  }
+                  if (maxSale == 0) {
+                    maxSale = _scaled(item.maxSalePriceMinor, factor);
+                  }
+                }
+                try {
+                  widget.db.saveItemUnit(
+                    id: unit?.id,
+                    itemId: item.id,
+                    unitName: nameController.text,
+                    factorMilli: factor,
+                    purchasePriceMinor: purchase,
+                    minSalePriceMinor: minSale,
+                    salePriceMinor: sale,
+                    wholesalePriceMinor: wholesale,
+                    specialPriceMinor: special,
+                    maxSalePriceMinor: maxSale,
+                    barcode: barcodeController.text.trim(),
+                    extraBarcodes: extraBarcodesController.text.trim(),
+                    forStock: forStock,
+                    forPurchase: forPurchase,
+                    forSale: forSale,
+                  );
+                  Navigator.pop(ctx, true);
+                } catch (e) {
+                  setDialogState(() => error = _errorMessage(e));
+                }
+              },
+              child: const Text('حفظ'),
+            ),
+          ],
+        ),
+      ),
+    );
+    for (final c in controllers) {
+      c.dispose();
+    }
+    if (saved == true && mounted) {
+      _refresh();
+      showOk(context, isNew ? 'تمت إضافة الوحدة' : 'تم حفظ التعديل');
+    }
+  }
+
+  Widget _flag(bool value) => Icon(
+    value ? Icons.check_circle_outline : Icons.remove_circle_outline,
+    size: 18,
+    color: value ? Colors.green.shade700 : Colors.grey,
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final units = widget.db.itemUnits(widget.item.id);
+    return Scaffold(
+      appBar: AppBar(title: Text('وحدات ${widget.item.name}')),
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+            child: Text(
+              'الوحدة الأساسية: ${widget.item.unitName} • '
+              'بيع ${money(widget.item.salePriceMinor)} • '
+              'شراء ${money(widget.item.purchasePriceMinor)}',
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: OutlinedButton.icon(
+              onPressed: units.isEmpty ? null : () => _distributePricing(units),
+              icon: const Icon(Icons.auto_fix_high_outlined),
+              label: const Text('توزيع التسعيرة تلقائياً'),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Expanded(
+            child: units.isEmpty
+                ? const EmptyState(
+                    'لا توجد وحدات إضافية بعد',
+                    icon: Icons.straighten_outlined,
+                  )
+                : SingleChildScrollView(
+                    padding: const EdgeInsets.only(bottom: 88),
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: DataTable(
+                        columns: const [
+                          DataColumn(label: Text('الوحدة')),
+                          DataColumn(label: Text('المعامل'), numeric: true),
+                          DataColumn(label: Text('شراء'), numeric: true),
+                          DataColumn(label: Text('أقل بيع'), numeric: true),
+                          DataColumn(label: Text('بيع'), numeric: true),
+                          DataColumn(label: Text('جملة'), numeric: true),
+                          DataColumn(label: Text('خاص'), numeric: true),
+                          DataColumn(label: Text('أعلى بيع'), numeric: true),
+                          DataColumn(label: Text('الباركود')),
+                          DataColumn(label: Text('للمخزون')),
+                          DataColumn(label: Text('للمشتريات')),
+                          DataColumn(label: Text('للمبيعات')),
+                          DataColumn(label: Text('إجراءات')),
+                        ],
+                        rows: [
+                          for (final u in units)
+                            DataRow(
+                              cells: [
+                                DataCell(Text(u.unitName)),
+                                DataCell(Text(formatQtyMilli(u.factorMilli))),
+                                DataCell(Text(money(u.purchasePriceMinor))),
+                                DataCell(Text(money(u.minSalePriceMinor))),
+                                DataCell(Text(money(u.salePriceMinor))),
+                                DataCell(Text(money(u.wholesalePriceMinor))),
+                                DataCell(Text(money(u.specialPriceMinor))),
+                                DataCell(Text(money(u.maxSalePriceMinor))),
+                                DataCell(
+                                  Text(
+                                    [
+                                      u.barcode,
+                                      u.extraBarcodes,
+                                    ].where((b) => b.isNotEmpty).join(' '),
+                                  ),
+                                ),
+                                DataCell(_flag(u.forStock)),
+                                DataCell(_flag(u.forPurchase)),
+                                DataCell(_flag(u.forSale)),
+                                DataCell(
+                                  Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      IconButton(
+                                        tooltip: 'تعديل',
+                                        icon: const Icon(Icons.edit_outlined),
+                                        onPressed: () => _unitDialog(unit: u),
+                                      ),
+                                      IconButton(
+                                        tooltip: 'حذف',
+                                        icon: const Icon(
+                                          Icons.delete_outline,
+                                          color: Colors.red,
+                                        ),
+                                        onPressed: () => _deleteUnit(u),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+          ),
+        ],
+      ),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: () => _unitDialog(),
+        icon: const Icon(Icons.add),
+        label: const Text('وحدة جديدة'),
+      ),
     );
   }
 }

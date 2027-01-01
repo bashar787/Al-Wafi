@@ -24,6 +24,20 @@ class AccountInfo {
     required this.parentCode,
     required this.isGroup,
     this.balanceMinor = 0,
+    this.manualNo = '',
+    this.rank = 0,
+    this.level = 1,
+    this.pricingLevel = '',
+    this.linkedType = '',
+    this.branchName = '',
+    this.groupName = '',
+    this.phone = '',
+    this.address = '',
+    this.minBalanceMinor = 0,
+    this.maxBalanceMinor = 0,
+    this.notes = '',
+    this.isStopped = false,
+    this.showInFinancial = true,
   });
   final String id;
   final String code;
@@ -32,6 +46,20 @@ class AccountInfo {
   final String parentCode;
   final bool isGroup;
   final int balanceMinor; // debit - credit
+  final String manualNo;
+  final int rank;
+  final int level;
+  final String pricingLevel;
+  final String linkedType;
+  final String branchName;
+  final String groupName;
+  final String phone;
+  final String address;
+  final int minBalanceMinor;
+  final int maxBalanceMinor;
+  final String notes;
+  final bool isStopped;
+  final bool showInFinancial;
 
   String get typeLabelAr => switch (type) {
     'asset' => 'أصول',
@@ -94,6 +122,22 @@ class ItemInfo {
     required this.minQtyMilli,
     required this.qtyMilli,
     required this.avgCostMinor,
+    this.nameEn = '',
+    this.itemNo = '',
+    this.extraBarcodes = '',
+    this.saleCurrency = 'YER',
+    this.purchaseCurrency = 'YER',
+    this.minSalePriceMinor = 0,
+    this.maxSalePriceMinor = 0,
+    this.specialPriceMinor = 0,
+    this.shelf = '',
+    this.itemType = 'goods',
+    this.isStopped = false,
+    this.allowBelowCost = false,
+    this.allowNegative = false,
+    this.defaultQtyMilli = 1000,
+    this.profitBps = 0,
+    this.expiryDate = '',
   });
   final String id;
   final String name;
@@ -107,6 +151,22 @@ class ItemInfo {
   final int minQtyMilli;
   final int qtyMilli;
   final int avgCostMinor;
+  final String nameEn;
+  final String itemNo;
+  final String extraBarcodes;
+  final String saleCurrency;
+  final String purchaseCurrency;
+  final int minSalePriceMinor;
+  final int maxSalePriceMinor;
+  final int specialPriceMinor;
+  final String shelf;
+  final String itemType;
+  final bool isStopped;
+  final bool allowBelowCost;
+  final bool allowNegative;
+  final int defaultQtyMilli;
+  final int profitBps;
+  final String expiryDate;
 
   bool get isLowStock => qtyMilli <= minQtyMilli;
 }
@@ -116,10 +176,56 @@ class DocLineInput {
     required this.itemId,
     required this.qtyMilli,
     required this.unitPriceMinor,
+    this.unitName = '',
+    this.unitFactorMilli = 1000,
+    this.bonusQtyMilli = 0,
+    this.notes = '',
   });
   final String itemId;
-  final int qtyMilli;
-  final int unitPriceMinor;
+  final int qtyMilli; // entered quantity in the selected unit
+  final int unitPriceMinor; // price per selected unit
+  final String unitName;
+  final int unitFactorMilli; // base units per selected unit x1000
+  final int bonusQtyMilli; // free quantity in selected unit
+  final String notes;
+
+  int get baseQtyMilli => (qtyMilli * unitFactorMilli) ~/ 1000;
+  int get bonusBaseQtyMilli => (bonusQtyMilli * unitFactorMilli) ~/ 1000;
+}
+
+class ItemUnit {
+  const ItemUnit({
+    required this.id,
+    required this.itemId,
+    required this.unitName,
+    required this.factorMilli,
+    required this.purchasePriceMinor,
+    required this.minSalePriceMinor,
+    required this.salePriceMinor,
+    required this.wholesalePriceMinor,
+    required this.specialPriceMinor,
+    required this.maxSalePriceMinor,
+    required this.barcode,
+    required this.extraBarcodes,
+    required this.forStock,
+    required this.forPurchase,
+    required this.forSale,
+  });
+  final String id;
+  final String itemId;
+  final String unitName;
+  final int factorMilli;
+  final int purchasePriceMinor;
+  final int minSalePriceMinor;
+  final int salePriceMinor;
+  final int wholesalePriceMinor;
+  final int specialPriceMinor;
+  final int maxSalePriceMinor;
+  final String barcode;
+  final String extraBarcodes;
+  final bool forStock;
+  final bool forPurchase;
+  final bool forSale;
 }
 
 class DocumentInput {
@@ -138,6 +244,15 @@ class DocumentInput {
     this.notes = '',
     this.referenceNo = '',
     this.paidMinor,
+    this.dueDate = '',
+    this.checkNo = '',
+    this.costCenter = '',
+    this.branchName = '',
+    this.truckNo = '',
+    this.batchNo = '',
+    this.originalDocumentId,
+    this.discountBps = 0,
+    this.extraChargesMinor = 0,
   });
   final DocKind kind;
   final String date; // yyyy-mm-dd
@@ -153,12 +268,22 @@ class DocumentInput {
   final String notes;
   final String referenceNo;
   final int? paidMinor; // document currency; null = full cash or full credit
+  final String dueDate;
+  final String checkNo;
+  final String costCenter;
+  final String branchName;
+  final String truckNo;
+  final String batchNo;
+  final String? originalDocumentId;
+  final int discountBps;
+  final int extraChargesMinor; // purchase landed charges, doc currency
 
   int get grossMinor =>
       lines.fold(0, (s, l) => s + lineTotalMinor(l.qtyMilli, l.unitPriceMinor));
   int get netMinor => grossMinor - discountMinor;
   int get taxMinor => percentOfMinor(netMinor, taxBps);
   int get totalMinor => netMinor + taxMinor;
+  int get payableMinor => totalMinor + extraChargesMinor;
 }
 
 class DocumentRecord {
@@ -184,6 +309,16 @@ class DocumentRecord {
     required this.notes,
     this.referenceNo = '',
     this.paidMinor = 0,
+    this.dueDate = '',
+    this.checkNo = '',
+    this.costCenter = '',
+    this.branchName = '',
+    this.truckNo = '',
+    this.batchNo = '',
+    this.originalDocumentId,
+    this.discountBps = 0,
+    this.extraChargesMinor = 0,
+    this.createdBy = '',
   });
   final String id;
   final DocKind kind;
@@ -206,6 +341,16 @@ class DocumentRecord {
   final String notes;
   final String referenceNo;
   final int paidMinor;
+  final String dueDate;
+  final String checkNo;
+  final String costCenter;
+  final String branchName;
+  final String truckNo;
+  final String batchNo;
+  final String? originalDocumentId;
+  final int discountBps;
+  final int extraChargesMinor;
+  final String createdBy;
 
   String get statusLabelAr => switch (status) {
     'draft' => 'مسودة',
@@ -224,6 +369,11 @@ class DocumentLineRecord {
     required this.unitPriceMinor,
     required this.lineTotalMinor,
     required this.costMinor,
+    this.unitName = '',
+    this.unitQtyMilli = 0,
+    this.unitFactorMilli = 1000,
+    this.bonusQtyMilli = 0,
+    this.notes = '',
   });
   final String id;
   final String itemId;
@@ -232,6 +382,11 @@ class DocumentLineRecord {
   final int unitPriceMinor;
   final int lineTotalMinor;
   final int costMinor;
+  final String unitName;
+  final int unitQtyMilli;
+  final int unitFactorMilli;
+  final int bonusQtyMilli;
+  final String notes;
 }
 
 class VoucherRecord {
@@ -250,6 +405,13 @@ class VoucherRecord {
     required this.cashAccountCode,
     required this.otherAccountCode,
     required this.notes,
+    this.dueDate = '',
+    this.checkNo = '',
+    this.invoiceNo = '',
+    this.costCenter = '',
+    this.branchName = '',
+    this.payerName = '',
+    this.referenceNo = '',
   });
   final String id;
   final String kind;
@@ -265,6 +427,13 @@ class VoucherRecord {
   final String cashAccountCode;
   final String otherAccountCode;
   final String notes;
+  final String dueDate;
+  final String checkNo;
+  final String invoiceNo;
+  final String costCenter;
+  final String branchName;
+  final String payerName;
+  final String referenceNo;
 
   String get kindLabelAr => kind == 'receipt' ? 'سند قبض' : 'سند صرف';
   String get statusLabelAr => switch (status) {
@@ -285,6 +454,10 @@ class JournalRecord {
     required this.sourceId,
     required this.memo,
     required this.totalMinor,
+    this.costCenter = '',
+    this.branchName = '',
+    this.referenceNo = '',
+    this.journalType = 'daily',
   });
   final String id;
   final String number;
@@ -294,6 +467,10 @@ class JournalRecord {
   final String? sourceId;
   final String memo;
   final int totalMinor;
+  final String costCenter;
+  final String branchName;
+  final String referenceNo;
+  final String journalType;
 }
 
 class JournalLineRecord {

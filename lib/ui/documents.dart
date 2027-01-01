@@ -103,6 +103,86 @@ Widget _totalRow(String label, String value, {bool bold = false}) {
   );
 }
 
+/// Optional date field: empty means "not set" (shows «الكل»/«بدون»).
+class _OptionalDateField extends StatelessWidget {
+  const _OptionalDateField({
+    required this.label,
+    required this.value,
+    required this.onChanged,
+    this.emptyLabel = 'بدون',
+  });
+
+  final String label;
+  final String value; // yyyy-mm-dd or ''
+  final ValueChanged<String> onChanged;
+  final String emptyLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: () async {
+        final v = await pickDate(context, value.isEmpty ? todayIso() : value);
+        if (v != null) onChanged(v);
+      },
+      child: InputDecorator(
+        decoration: fieldDeco(label, icon: Icons.calendar_month_outlined)
+            .copyWith(
+              suffixIcon: value.isEmpty
+                  ? null
+                  : IconButton(
+                      tooltip: 'مسح التاريخ',
+                      icon: const Icon(Icons.clear, size: 18),
+                      onPressed: () => onChanged(''),
+                    ),
+            ),
+        child: Text(value.isEmpty ? emptyLabel : value),
+      ),
+    );
+  }
+}
+
+/// Party balance label: debit balance (party owes us) is «عليكم»,
+/// credit balance (we owe the party) is «لكم».
+String _partyBalanceLabel(int balanceMinor) => balanceMinor > 0
+    ? 'عليكم (مستحق لنا)'
+    : balanceMinor < 0
+    ? 'لكم (مستحق له)'
+    : 'متوازن';
+
+/// Current party balance (base currency, debit - credit). The parties
+/// query already computes it; there is no dedicated partyBalance() in
+/// AlWafiDb yet, so read it from there.
+int? _lookupPartyBalance(AlWafiDb db, String partyId) {
+  for (final party in db.parties()) {
+    if (party.id == partyId) return party.balanceMinor;
+  }
+  return null;
+}
+
+Widget _partyBalanceBanner(String partyLabel, int balanceMinor) {
+  final color = balanceMinor > 0
+      ? Colors.orange.shade800
+      : balanceMinor < 0
+      ? Colors.green.shade700
+      : Colors.grey.shade700;
+  return Padding(
+    padding: const EdgeInsets.only(top: 8),
+    child: Card(
+      color: color.withValues(alpha: 0.08),
+      child: ListTile(
+        dense: true,
+        leading: Icon(Icons.account_balance_wallet_outlined, color: color),
+        title: Text(
+          'رصيد $partyLabel الحالي: ${money(balanceMinor.abs())} '
+          '— ${_partyBalanceLabel(balanceMinor)}',
+          style: TextStyle(fontWeight: FontWeight.bold, color: color),
+        ),
+        subtitle: const Text('بالعملة الأساسية، قبل هذا المستند'),
+      ),
+    ),
+  );
+}
+
 Widget _infoRow(String label, String value) {
   if (value.isEmpty) return const SizedBox.shrink();
   return Padding(
@@ -146,8 +226,16 @@ class DocumentsScreen extends StatefulWidget {
 class _DocumentsScreenState extends State<DocumentsScreen> {
   String _search = '';
   String? _status; // null = all
+  String _fromDate = '';
+  String _toDate = '';
   List<DocumentRecord> _docs = const [];
   Map<String, String> _symbols = const {};
+
+  bool get _hasFilter =>
+      _search.trim().isNotEmpty ||
+      _status != null ||
+      _fromDate.isNotEmpty ||
+      _toDate.isNotEmpty;
 
   @override
   void initState() {
@@ -156,30 +244,24 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
   }
 
   void _load() {
-    final all = <DocumentRecord>[];
-    for (final k in widget.kinds) {
-      all.addAll(widget.db.documents(kind: k));
-    }
-    all.sort((a, b) {
-      final d = b.date.compareTo(a.date);
-      return d != 0 ? d : b.number.compareTo(a.number);
-    });
-    _docs = all;
+    final results = widget.db.searchDocuments(
+      query: _search.trim(),
+      status: _status,
+      fromDate: _fromDate.isEmpty ? null : _fromDate,
+      toDate: _toDate.isEmpty ? null : _toDate,
+      limit: 1000,
+    );
+    _docs = results.where((d) => widget.kinds.contains(d.kind)).toList()
+      ..sort((a, b) {
+        final d = b.date.compareTo(a.date);
+        return d != 0 ? d : b.number.compareTo(a.number);
+      });
     _symbols = _currencySymbols(widget.db);
   }
 
   void _refresh() => setState(_load);
 
-  List<DocumentRecord> get _filtered {
-    final q = _search.trim().toLowerCase();
-    return _docs.where((d) {
-      if (_status != null && d.status != _status) return false;
-      if (q.isEmpty) return true;
-      return d.number.toLowerCase().contains(q) ||
-          d.partyName.toLowerCase().contains(q) ||
-          d.referenceNo.toLowerCase().contains(q);
-    }).toList();
-  }
+  List<DocumentRecord> get _filtered => _docs;
 
   Future<void> _open(DocumentRecord? doc, DocKind kind) async {
     await Navigator.of(context).push<bool>(
@@ -224,6 +306,27 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
       ),
     );
     if (kind != null && mounted) await _open(null, kind);
+  }
+
+  Future<void> _convertQuotation(DocumentRecord d) async {
+    try {
+      final saleId = widget.db.convertQuotationToSale(d.id);
+      if (!mounted) return;
+      showOk(context, 'تم تحويل عرض السعر ${d.number} إلى مسودة فاتورة بيع');
+      await Navigator.of(context).push<bool>(
+        MaterialPageRoute(
+          builder: (_) => _DocumentEditorScreen(
+            db: widget.db,
+            kind: DocKind.sale,
+            allowedKinds: const [DocKind.sale],
+            existingId: saleId,
+          ),
+        ),
+      );
+      if (mounted) _refresh();
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
   }
 
   Future<void> _post(DocumentRecord d) async {
@@ -289,7 +392,10 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
         children: [
           SearchField(
             hint: 'بحث برقم المستند أو الطرف أو المرجع',
-            onChanged: (v) => setState(() => _search = v),
+            onChanged: (v) => setState(() {
+              _search = v;
+              _load();
+            }),
           ),
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
@@ -307,18 +413,51 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
                     child: ChoiceChip(
                       label: Text(label),
                       selected: _status == value,
-                      onSelected: (_) => setState(() => _status = value),
+                      onSelected: (_) => setState(() {
+                        _status = value;
+                        _load();
+                      }),
                     ),
                   ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+            child: Row(
+              children: [
+                Expanded(
+                  child: _OptionalDateField(
+                    label: 'من تاريخ',
+                    value: _fromDate,
+                    emptyLabel: 'الكل',
+                    onChanged: (v) => setState(() {
+                      _fromDate = v;
+                      _load();
+                    }),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: _OptionalDateField(
+                    label: 'إلى تاريخ',
+                    value: _toDate,
+                    emptyLabel: 'الكل',
+                    onChanged: (v) => setState(() {
+                      _toDate = v;
+                      _load();
+                    }),
+                  ),
+                ),
               ],
             ),
           ),
           Expanded(
             child: docs.isEmpty
                 ? EmptyState(
-                    _docs.isEmpty
-                        ? 'لا توجد مستندات بعد.\nاضغط «جديد» لإنشاء أول مستند.'
-                        : 'لا توجد نتائج مطابقة للبحث أو الفلتر.',
+                    _hasFilter
+                        ? 'لا توجد نتائج مطابقة للبحث أو الفلتر.'
+                        : 'لا توجد مستندات بعد.\nاضغط «جديد» لإنشاء أول مستند.',
                     icon: Icons.receipt_long_outlined,
                   )
                 : ListView.builder(
@@ -339,6 +478,12 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
       ..write(' • ')
       ..write(d.partyName.isEmpty ? 'بدون طرف' : d.partyName);
     if (widget.kinds.length > 1) subtitle.write('\n${d.kind.labelAr}');
+    final remaining = d.totalMinor + d.extraChargesMinor - d.paidMinor;
+    subtitle.write(
+      '\nالواصل: ${money(d.paidMinor, symbol)}'
+      ' • المتبقي: ${money(remaining, symbol)}',
+    );
+    if (d.dueDate.isNotEmpty) subtitle.write('\nالاستحقاق: ${d.dueDate}');
     if (d.referenceNo.isNotEmpty) {
       subtitle.write('\nالمرجع: ${d.referenceNo}');
     }
@@ -350,7 +495,7 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
           style: const TextStyle(fontWeight: FontWeight.bold),
         ),
         subtitle: Text(subtitle.toString()),
-        isThreeLine: widget.kinds.length > 1 || d.referenceNo.isNotEmpty,
+        isThreeLine: true,
         trailing: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -371,6 +516,8 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
                 switch (action) {
                   case 'open':
                     _open(d, d.kind);
+                  case 'convert':
+                    _convertQuotation(d);
                   case 'post':
                     _post(d);
                   case 'reverse':
@@ -391,6 +538,11 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
                   ),
                 if (d.status == 'draft')
                   const PopupMenuItem(value: 'delete', child: Text('حذف')),
+                if (d.kind == DocKind.quotation && d.status != 'reversed')
+                  const PopupMenuItem(
+                    value: 'convert',
+                    child: Text('تحويل لفاتورة بيع'),
+                  ),
                 if (d.status == 'posted')
                   const PopupMenuItem(value: 'reverse', child: Text('عكس')),
               ],
@@ -422,24 +574,76 @@ class _Line {
     required this.item,
     required int qtyMilli,
     required int priceMinor,
+    this.units = const [],
+    String unitName = '',
+    int unitFactorMilli = 1000,
+    int bonusQtyMilli = 0,
+    this.notes = '',
     this.lastSaleMinor,
     this.lastPurchaseMinor,
+    this.lastPartyMinor,
   }) : qtyCtrl = TextEditingController(text: formatQtyMilli(qtyMilli)),
-       priceCtrl = TextEditingController(text: formatMinor(priceMinor));
+       priceCtrl = TextEditingController(text: formatMinor(priceMinor)),
+       bonusCtrl = TextEditingController(
+         text: bonusQtyMilli > 0 ? formatQtyMilli(bonusQtyMilli) : '',
+       ) {
+    // Match the saved unit (if any) against the item's defined units.
+    for (final u in units) {
+      if (u.unitName == unitName &&
+          u.factorMilli == unitFactorMilli &&
+          !(unitName == item.unitName && unitFactorMilli == 1000)) {
+        selectedUnit = u;
+        break;
+      }
+    }
+    if (selectedUnit == null &&
+        unitName.isNotEmpty &&
+        !(unitName == item.unitName && unitFactorMilli == 1000)) {
+      // Unit no longer defined for the item: keep it as a synthetic entry
+      // so editing the draft does not silently change quantities.
+      selectedUnit = ItemUnit(
+        id: 'saved:$unitName:$unitFactorMilli',
+        itemId: item.id,
+        unitName: unitName,
+        factorMilli: unitFactorMilli,
+        purchasePriceMinor: 0,
+        minSalePriceMinor: 0,
+        salePriceMinor: 0,
+        wholesalePriceMinor: 0,
+        specialPriceMinor: 0,
+        maxSalePriceMinor: 0,
+        barcode: '',
+        extraBarcodes: '',
+        forStock: false,
+        forPurchase: true,
+        forSale: true,
+      );
+      units = [...units, selectedUnit!];
+    }
+  }
 
   final ItemInfo item;
   final TextEditingController qtyCtrl;
   final TextEditingController priceCtrl;
-  final int? lastSaleMinor;
-  final int? lastPurchaseMinor;
+  final TextEditingController bonusCtrl;
+  List<ItemUnit> units;
+  ItemUnit? selectedUnit; // null = base unit
+  final String notes;
+  int? lastSaleMinor;
+  int? lastPurchaseMinor;
+  int? lastPartyMinor;
 
+  String get unitName => selectedUnit?.unitName ?? item.unitName;
+  int get unitFactorMilli => selectedUnit?.factorMilli ?? 1000;
   int get qtyMilliOrZero => parseQtyToMilli(qtyCtrl.text) ?? 0;
   int get priceMinorOrZero => parseMoneyToMinor(priceCtrl.text) ?? 0;
+  int get bonusQtyMilliOrZero => parseQtyToMilli(bonusCtrl.text) ?? 0;
   int get totalMinor => lineTotalMinor(qtyMilliOrZero, priceMinorOrZero);
 
   void dispose() {
     qtyCtrl.dispose();
     priceCtrl.dispose();
+    bonusCtrl.dispose();
   }
 }
 
@@ -485,7 +689,22 @@ class _DocumentEditorScreenState extends State<_DocumentEditorScreen> {
   final _notesCtrl = TextEditingController();
   final _discountCtrl = TextEditingController();
   final _taxCtrl = TextEditingController();
+  // Extra header fields (ExpansionTile «حقول إضافية»).
+  String _dueDate = '';
+  final _checkCtrl = TextEditingController();
+  final _costCenterCtrl = TextEditingController();
+  final _branchCtrl = TextEditingController();
+  final _discountPctCtrl = TextEditingController();
+  final _truckCtrl = TextEditingController();
+  final _batchCtrl = TextEditingController();
+  final _extraChargesCtrl = TextEditingController();
+  String? _originalDocumentId;
+  List<DocumentRecord> _originalDocs = const [];
+  int? _partyBalanceMinor;
   final List<_Line> _lines = [];
+
+  bool get _isReturn =>
+      _kind == DocKind.saleReturn || _kind == DocKind.purchaseReturn;
 
   late final bool _showOnlyStocked;
   late final bool _lastCustomerPrice;
@@ -555,14 +774,30 @@ class _DocumentEditorScreenState extends State<_DocumentEditorScreen> {
         }
         _payMode = r.onCredit
             ? _PayMode.credit
-            : (r.paidMinor < r.totalMinor ? _PayMode.partial : _PayMode.cash);
+            : (r.paidMinor < r.totalMinor + r.extraChargesMinor
+                  ? _PayMode.partial
+                  : _PayMode.cash);
         if (_payMode == _PayMode.partial) {
           _paidCtrl.text = formatMinor(r.paidMinor);
         }
         _refCtrl.text = r.referenceNo;
         _notesCtrl.text = r.notes;
-        if (r.discountMinor > 0) {
+        _dueDate = r.dueDate;
+        _checkCtrl.text = r.checkNo;
+        _costCenterCtrl.text = r.costCenter;
+        _branchCtrl.text = r.branchName;
+        _truckCtrl.text = r.truckNo;
+        _batchCtrl.text = r.batchNo;
+        _originalDocumentId = r.originalDocumentId;
+        if (r.discountBps > 0) {
+          // Percentage-driven discount: leave the amount empty so it is
+          // recomputed from the gross if the lines change.
+          _discountPctCtrl.text = formatMinor(r.discountBps);
+        } else if (r.discountMinor > 0) {
           _discountCtrl.text = formatMinor(r.discountMinor);
+        }
+        if (r.extraChargesMinor > 0) {
+          _extraChargesCtrl.text = formatMinor(r.extraChargesMinor);
         }
         _taxCtrl.text = r.taxBps > 0 ? formatMinor(r.taxBps) : '';
         if (r.status == 'draft') {
@@ -576,7 +811,7 @@ class _DocumentEditorScreenState extends State<_DocumentEditorScreen> {
                   barcode: '',
                   groupId: null,
                   groupName: '',
-                  unitName: '',
+                  unitName: l.unitName,
                   salePriceMinor: l.unitPriceMinor,
                   wholesalePriceMinor: 0,
                   purchasePriceMinor: l.unitPriceMinor,
@@ -587,8 +822,16 @@ class _DocumentEditorScreenState extends State<_DocumentEditorScreen> {
             _lines.add(
               _makeLine(
                 item,
-                qtyMilli: l.qtyMilli,
+                qtyMilli: l.unitQtyMilli == 0 ? l.qtyMilli : l.unitQtyMilli,
                 priceMinor: l.unitPriceMinor,
+                unitName: l.unitName,
+                unitFactorMilli: l.unitFactorMilli,
+                // Stored bonus is in base units; convert back to the
+                // selected unit for editing.
+                bonusQtyMilli: l.bonusQtyMilli == 0
+                    ? 0
+                    : divRound(l.bonusQtyMilli * 1000, l.unitFactorMilli),
+                notes: l.notes,
               ),
             );
           }
@@ -596,6 +839,8 @@ class _DocumentEditorScreenState extends State<_DocumentEditorScreen> {
       }
     }
     _loadParties();
+    _loadOriginalDocs();
+    _refreshPartyBalance();
   }
 
   @override
@@ -606,6 +851,13 @@ class _DocumentEditorScreenState extends State<_DocumentEditorScreen> {
     _notesCtrl.dispose();
     _discountCtrl.dispose();
     _taxCtrl.dispose();
+    _checkCtrl.dispose();
+    _costCenterCtrl.dispose();
+    _branchCtrl.dispose();
+    _discountPctCtrl.dispose();
+    _truckCtrl.dispose();
+    _batchCtrl.dispose();
+    _extraChargesCtrl.dispose();
     for (final l in _lines) {
       l.dispose();
     }
@@ -649,16 +901,78 @@ class _DocumentEditorScreenState extends State<_DocumentEditorScreen> {
     }
   }
 
-  _Line _makeLine(ItemInfo item, {int qtyMilli = 1000, int? priceMinor}) {
+  void _refreshPartyBalance() {
+    _partyBalanceMinor = _partyId == null
+        ? null
+        : _lookupPartyBalance(widget.db, _partyId!);
+  }
+
+  /// Posted documents of the counterpart kind, for return documents:
+  /// sale return -> sale, purchase return -> purchase.
+  void _loadOriginalDocs() {
+    if (!_isReturn) {
+      _originalDocs = const [];
+      return;
+    }
+    final counterpart = _kind == DocKind.saleReturn
+        ? DocKind.sale
+        : DocKind.purchase;
+    var docs = widget.db
+        .searchDocuments(status: 'posted', limit: 1000)
+        .where((d) => d.kind == counterpart && d.id != _existingId)
+        .toList();
+    // Keep the saved original visible even if it is no longer posted.
+    if (_originalDocumentId != null &&
+        !docs.any((d) => d.id == _originalDocumentId)) {
+      final saved = widget.db.documentById(_originalDocumentId!);
+      if (saved != null) docs = [saved, ...docs];
+    }
+    _originalDocs = docs;
+  }
+
+  void _refreshLineLastPrices() {
+    for (final l in _lines) {
+      l.lastPartyMinor = _partyId == null
+          ? null
+          : widget.db.lastPrice(
+              itemId: l.item.id,
+              kind: _kind.isSalesSide ? DocKind.sale : DocKind.purchase,
+              partyId: _partyId,
+            );
+    }
+  }
+
+  _Line _makeLine(
+    ItemInfo item, {
+    int? qtyMilli,
+    int? priceMinor,
+    String unitName = '',
+    int unitFactorMilli = 1000,
+    int bonusQtyMilli = 0,
+    String notes = '',
+  }) {
     return _Line(
       item: item,
-      qtyMilli: qtyMilli,
+      qtyMilli:
+          qtyMilli ?? (item.defaultQtyMilli > 0 ? item.defaultQtyMilli : 1000),
       priceMinor: priceMinor ?? _defaultPriceMinor(item),
+      units: widget.db.itemUnits(item.id),
+      unitName: unitName,
+      unitFactorMilli: unitFactorMilli,
+      bonusQtyMilli: bonusQtyMilli,
+      notes: notes,
       lastSaleMinor: widget.db.lastPrice(itemId: item.id, kind: DocKind.sale),
       lastPurchaseMinor: widget.db.lastPrice(
         itemId: item.id,
         kind: DocKind.purchase,
       ),
+      lastPartyMinor: _partyId == null
+          ? null
+          : widget.db.lastPrice(
+              itemId: item.id,
+              kind: _kind.isSalesSide ? DocKind.sale : DocKind.purchase,
+              partyId: _partyId,
+            ),
     );
   }
 
@@ -694,11 +1008,29 @@ class _DocumentEditorScreenState extends State<_DocumentEditorScreen> {
     return fromBase(item.purchasePriceMinor);
   }
 
+  /// Price for a selected alternative unit, in document currency.
+  /// Unit master prices are base-currency; fall back to scaling the
+  /// base-unit price by the unit factor when no unit price is set.
+  int _unitPriceMinor(_Line line, ItemUnit unit) {
+    final rate = _rateScaledOrNull() ?? rateScale;
+    int fromBase(int baseMinor) =>
+        rate == rateScale ? baseMinor : convertMinorBack(baseMinor, rate);
+    final master = _kind.isSalesSide
+        ? unit.salePriceMinor
+        : unit.purchasePriceMinor;
+    if (master > 0) return fromBase(master);
+    final basePrice = _kind.isSalesSide
+        ? line.item.salePriceMinor
+        : line.item.purchasePriceMinor;
+    return fromBase(divRound(basePrice * unit.factorMilli, 1000));
+  }
+
   void _addItem(ItemInfo item) {
     setState(() {
       for (final l in _lines) {
         if (l.item.id == item.id) {
-          l.qtyCtrl.text = formatQtyMilli(l.qtyMilliOrZero + 1000);
+          final step = item.defaultQtyMilli > 0 ? item.defaultQtyMilli : 1000;
+          l.qtyCtrl.text = formatQtyMilli(l.qtyMilliOrZero + step);
           return;
         }
       }
@@ -707,12 +1039,25 @@ class _DocumentEditorScreenState extends State<_DocumentEditorScreen> {
   }
 
   int get _grossMinor => _lines.fold<int>(0, (s, l) => s + l.totalMinor);
-  int get _discountMinorOrZero => parseMoneyToMinor(_discountCtrl.text) ?? 0;
+  int get _discountBpsOrZero => parsePercentToBps(_discountPctCtrl.text) ?? 0;
+
+  /// Discount amount wins; otherwise the % is applied to the gross.
+  int get _discountMinorOrZero {
+    if (_discountCtrl.text.trim().isNotEmpty) {
+      return parseMoneyToMinor(_discountCtrl.text) ?? 0;
+    }
+    return percentOfMinor(_grossMinor, _discountBpsOrZero);
+  }
+
+  int get _extraChargesMinorOrZero => _kind == DocKind.purchase
+      ? (parseMoneyToMinor(_extraChargesCtrl.text) ?? 0)
+      : 0;
   int get _taxBpsOrZero => parsePercentToBps(_taxCtrl.text) ?? 0;
   int get _netMinor => _grossMinor - _discountMinorOrZero;
   int get _taxMinor =>
       percentOfMinor(_netMinor > 0 ? _netMinor : 0, _taxBpsOrZero);
   int get _totalMinor => _netMinor + _taxMinor;
+  int get _payableMinor => _totalMinor + _extraChargesMinorOrZero;
 
   ({DocumentInput? input, String? error}) _buildInput() {
     if (_date.isEmpty) return (input: null, error: 'اختر تاريخ المستند');
@@ -732,8 +1077,29 @@ class _DocumentEditorScreenState extends State<_DocumentEditorScreen> {
       if (price == null || price < 0) {
         return (input: null, error: 'أدخل سعراً صحيحاً للصنف «${l.item.name}»');
       }
+      var bonus = 0;
+      if (_kind == DocKind.purchase && l.bonusCtrl.text.trim().isNotEmpty) {
+        final b = parseQtyToMilli(l.bonusCtrl.text);
+        if (b == null || b < 0) {
+          return (
+            input: null,
+            error: 'أدخل كمية بونص صحيحة للصنف «${l.item.name}»',
+          );
+        }
+        bonus = b;
+      } else if (l.bonusCtrl.text.trim().isNotEmpty) {
+        bonus = l.bonusQtyMilliOrZero;
+      }
       lines.add(
-        DocLineInput(itemId: l.item.id, qtyMilli: qty, unitPriceMinor: price),
+        DocLineInput(
+          itemId: l.item.id,
+          qtyMilli: qty,
+          unitPriceMinor: price,
+          unitName: l.unitName,
+          unitFactorMilli: l.unitFactorMilli,
+          bonusQtyMilli: bonus,
+          notes: l.notes,
+        ),
       );
     }
     if (_kind.affectsStock && _warehouseId == null) {
@@ -746,6 +1112,14 @@ class _DocumentEditorScreenState extends State<_DocumentEditorScreen> {
         error: 'أدخل سعر صرف صحيحاً أكبر من صفر لهذه العملة',
       );
     }
+    var discountBps = 0;
+    if (_discountPctCtrl.text.trim().isNotEmpty) {
+      final pct = parsePercentToBps(_discountPctCtrl.text);
+      if (pct == null || pct < 0 || pct > 10000) {
+        return (input: null, error: 'أدخل نسبة خصم صحيحة بين 0 و100');
+      }
+      discountBps = pct;
+    }
     var discount = 0;
     if (_discountCtrl.text.trim().isNotEmpty) {
       final d = parseMoneyToMinor(_discountCtrl.text);
@@ -753,9 +1127,20 @@ class _DocumentEditorScreenState extends State<_DocumentEditorScreen> {
         return (input: null, error: 'أدخل مبلغ خصم صحيحاً');
       }
       discount = d;
+      discountBps = 0; // amount entered: it wins over the percentage
+    } else if (discountBps > 0) {
+      discount = percentOfMinor(_grossMinor, discountBps);
     }
     if (discount > _grossMinor) {
       return (input: null, error: 'الخصم أكبر من إجمالي المستند');
+    }
+    var extraCharges = 0;
+    if (_kind == DocKind.purchase && _extraChargesCtrl.text.trim().isNotEmpty) {
+      final x = parseMoneyToMinor(_extraChargesCtrl.text);
+      if (x == null || x < 0) {
+        return (input: null, error: 'أدخل مبلغ الأعباء الإضافية صحيحاً');
+      }
+      extraCharges = x;
     }
     var taxBps = 0;
     if (_taxCtrl.text.trim().isNotEmpty) {
@@ -789,10 +1174,10 @@ class _DocumentEditorScreenState extends State<_DocumentEditorScreen> {
           if (paid == null || paid < 0) {
             return (input: null, error: 'أدخل المبلغ الواصل صحيحاً');
           }
-          if (paid > _totalMinor) {
+          if (paid > _payableMinor) {
             return (input: null, error: 'المبلغ الواصل أكبر من إجمالي المستند');
           }
-          if (paid < _totalMinor && _partyId == null) {
+          if (paid < _payableMinor && _partyId == null) {
             return (
               input: null,
               error: 'اختر الطرف لأن المتبقي سيُقيّد على حسابه',
@@ -819,6 +1204,15 @@ class _DocumentEditorScreenState extends State<_DocumentEditorScreen> {
         notes: _notesCtrl.text.trim(),
         referenceNo: _refCtrl.text.trim(),
         paidMinor: paidMinor,
+        dueDate: _dueDate,
+        checkNo: _checkCtrl.text.trim(),
+        costCenter: _costCenterCtrl.text.trim(),
+        branchName: _branchCtrl.text.trim(),
+        truckNo: _isReturn ? _truckCtrl.text.trim() : '',
+        batchNo: _isReturn ? _batchCtrl.text.trim() : '',
+        originalDocumentId: _isReturn ? _originalDocumentId : null,
+        discountBps: discountBps,
+        extraChargesMinor: extraCharges,
       ),
       error: null,
     );
@@ -862,6 +1256,39 @@ class _DocumentEditorScreenState extends State<_DocumentEditorScreen> {
       }
     } finally {
       if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _convertQuotation() async {
+    var id = _existingId;
+    if (id == null || _kind != DocKind.quotation) return;
+    try {
+      if (!_readOnly) {
+        // Persist current edits first so the sale draft matches the screen.
+        final built = _buildInput();
+        if (built.error != null) {
+          showError(context, built.error!);
+          return;
+        }
+        id = widget.db.saveDocument(built.input!, id: id);
+        _existingId = id;
+        _record = widget.db.documentById(id);
+      }
+      final saleId = widget.db.convertQuotationToSale(id);
+      if (!mounted) return;
+      showOk(context, 'تم تحويل عرض السعر إلى مسودة فاتورة بيع');
+      await Navigator.of(context).push<bool>(
+        MaterialPageRoute(
+          builder: (_) => _DocumentEditorScreen(
+            db: widget.db,
+            kind: DocKind.sale,
+            allowedKinds: const [DocKind.sale],
+            existingId: saleId,
+          ),
+        ),
+      );
+    } catch (e) {
+      if (mounted) showError(context, e);
     }
   }
 
@@ -933,6 +1360,8 @@ class _DocumentEditorScreenState extends State<_DocumentEditorScreen> {
           setState(() {
             _loadParties();
             _partyId = id;
+            _refreshPartyBalance();
+            _refreshLineLastPrices();
           });
           showOk(context, 'تمت إضافة الطرف');
         }
@@ -973,7 +1402,11 @@ class _DocumentEditorScreenState extends State<_DocumentEditorScreen> {
       if (sideChanged) {
         _partyId = null;
         _loadParties();
+        _refreshPartyBalance();
       }
+      _originalDocumentId = null;
+      _loadOriginalDocs();
+      _refreshLineLastPrices();
     });
   }
 
@@ -1099,7 +1532,11 @@ class _DocumentEditorScreenState extends State<_DocumentEditorScreen> {
                       ),
                     ),
                 ],
-                onChanged: (v) => setState(() => _partyId = v),
+                onChanged: (v) => setState(() {
+                  _partyId = v;
+                  _refreshPartyBalance();
+                  _refreshLineLastPrices();
+                }),
               ),
             ),
             IconButton.filledTonal(
@@ -1109,6 +1546,11 @@ class _DocumentEditorScreenState extends State<_DocumentEditorScreen> {
             ),
           ],
         ),
+        if (_partyId != null && _partyBalanceMinor != null)
+          _partyBalanceBanner(
+            _kind.isSalesSide ? 'العميل' : 'المورد',
+            _partyBalanceMinor!,
+          ),
         const SizedBox(height: 12),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1205,7 +1647,7 @@ class _DocumentEditorScreenState extends State<_DocumentEditorScreen> {
               padding: const EdgeInsets.only(top: 8),
               child: Text(
                 'المتبقي على الطرف: '
-                '${money(_totalMinor - (parseMoneyToMinor(_paidCtrl.text) ?? 0), symbol)}',
+                '${money(_payableMinor - (parseMoneyToMinor(_paidCtrl.text) ?? 0), symbol)}',
               ),
             ),
         ] else
@@ -1231,6 +1673,144 @@ class _DocumentEditorScreenState extends State<_DocumentEditorScreen> {
           maxLines: 2,
           decoration: fieldDeco('البيان (اختياري)', icon: Icons.notes_outlined),
         ),
+        const SizedBox(height: 12),
+        Card(
+          child: ExpansionTile(
+            title: const Text('حقول إضافية'),
+            leading: const Icon(Icons.tune_outlined),
+            childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: _OptionalDateField(
+                      label: 'تاريخ الاستحقاق',
+                      value: _dueDate,
+                      onChanged: (v) => setState(() => _dueDate = v),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: TextField(
+                      controller: _checkCtrl,
+                      textDirection: TextDirection.ltr,
+                      decoration: fieldDeco(
+                        'رقم الشيك/التحويل',
+                        icon: Icons.receipt_outlined,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _costCenterCtrl,
+                      decoration: fieldDeco(
+                        'مركز التكلفة',
+                        icon: Icons.hub_outlined,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: TextField(
+                      controller: _branchCtrl,
+                      decoration: fieldDeco(
+                        'الفرع',
+                        icon: Icons.storefront_outlined,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: _numField(
+                      _discountPctCtrl,
+                      'خصم نسبة % (إن لم يُدخل مبلغ)',
+                      onChanged: (_) => setState(() {}),
+                    ),
+                  ),
+                  if (_kind == DocKind.purchase) ...[
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: _numField(
+                        _extraChargesCtrl,
+                        'أعباء/مصاريف إضافية على التكلفة',
+                        onChanged: (_) => setState(() {}),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              if (_isReturn) ...[
+                const SizedBox(height: 12),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _truckCtrl,
+                        decoration: fieldDeco(
+                          'رقم الشاحنة/بيان الإنزال',
+                          icon: Icons.local_shipping_outlined,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: TextField(
+                        controller: _batchCtrl,
+                        decoration: fieldDeco(
+                          'رقم الدفعة',
+                          icon: Icons.inventory_2_outlined,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                _dropdown<String?>(
+                  label:
+                      'المستند الأصلي (${_kind == DocKind.saleReturn ? 'فاتورة بيع مرحّلة' : 'فاتورة شراء مرحّلة'})',
+                  value: _originalDocumentId,
+                  icon: Icons.link_outlined,
+                  items: [
+                    const DropdownMenuItem<String?>(
+                      value: null,
+                      child: Text('بدون مستند أصلي'),
+                    ),
+                    for (final d in _originalDocs)
+                      DropdownMenuItem<String?>(
+                        value: d.id,
+                        child: Text(
+                          '${d.number} • ${d.date}'
+                          '${d.partyName.isEmpty ? '' : ' • ${d.partyName}'}',
+                        ),
+                      ),
+                  ],
+                  onChanged: (v) => setState(() => _originalDocumentId = v),
+                ),
+              ],
+            ],
+          ),
+        ),
+        if (_kind == DocKind.quotation && _existingId != null) ...[
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: _saving ? null : _convertQuotation,
+            icon: const Icon(Icons.swap_horiz_outlined),
+            label: const Text('تحويل لفاتورة بيع'),
+          ),
+        ],
         SectionTitle(
           'الأصناف',
           trailing: FilledButton.tonalIcon(
@@ -1289,10 +1869,21 @@ class _DocumentEditorScreenState extends State<_DocumentEditorScreen> {
                   money(_totalMinor, symbol),
                   bold: true,
                 ),
+                if (_extraChargesMinorOrZero > 0) ...[
+                  _totalRow(
+                    'أعباء إضافية على التكلفة',
+                    money(_extraChargesMinorOrZero, symbol),
+                  ),
+                  _totalRow(
+                    'المستحق مع الأعباء',
+                    money(_payableMinor, symbol),
+                    bold: true,
+                  ),
+                ],
                 if (rate != null && rate != rateScale)
                   _totalRow(
                     'بالعملة الأساسية',
-                    money(convertMinor(_totalMinor, rate)),
+                    money(convertMinor(_payableMinor, rate)),
                   ),
               ],
             ),
@@ -1309,17 +1900,32 @@ class _DocumentEditorScreenState extends State<_DocumentEditorScreen> {
         : line.item.qtyMilli;
     final info = StringBuffer()
       ..write('المتوفر: ${formatQtyMilli(available)} ${line.item.unitName}');
+    if (line.item.itemNo.isNotEmpty) {
+      info.write(' • رقم الصنف: ${line.item.itemNo}');
+    }
     if (line.item.barcode.isNotEmpty) {
       info.write(' • باركود: ${line.item.barcode}');
     }
-    if (line.lastSaleMinor != null) {
+    if (line.lastPartyMinor != null) {
+      info.write(
+        _kind.isSalesSide
+            ? ' • آخر بيع للعميل: ${money(line.lastPartyMinor!)}'
+            : ' • آخر شراء من المورد: ${money(line.lastPartyMinor!)}',
+      );
+    } else if (_kind.isSalesSide && line.lastSaleMinor != null) {
       info.write(' • آخر بيع: ${money(line.lastSaleMinor!)}');
+    } else if (!_kind.isSalesSide && line.lastPurchaseMinor != null) {
+      info.write(' • آخر شراء: ${money(line.lastPurchaseMinor!)}');
     }
     if (_kind.isSalesSide &&
         _lastPurchaseInSale &&
         line.lastPurchaseMinor != null) {
       info.write(' • آخر شراء: ${money(line.lastPurchaseMinor!)}');
     }
+    if (_kind.isSalesSide && line.item.minSalePriceMinor > 0) {
+      info.write(' • حد أدنى للبيع: ${money(line.item.minSalePriceMinor)}');
+    }
+    if (line.item.isStopped) info.write(' • صنف موقوف');
     return Card(
       margin: const EdgeInsets.only(bottom: 10),
       child: Padding(
@@ -1381,9 +1987,79 @@ class _DocumentEditorScreenState extends State<_DocumentEditorScreen> {
                 ),
               ],
             ),
+            if (_lineUnits(line).isNotEmpty || _kind == DocKind.purchase) ...[
+              const SizedBox(height: 10),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (_lineUnits(line).isNotEmpty)
+                    Expanded(child: _unitDropdown(line))
+                  else
+                    const Spacer(),
+                  if (_kind == DocKind.purchase) ...[
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _numField(
+                        line.bonusCtrl,
+                        'بونص (مجاني، بنفس الوحدة)',
+                        onChanged: (_) => setState(() {}),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ],
           ],
         ),
       ),
+    );
+  }
+
+  /// Alternative units usable for this document side (excluding a unit
+  /// identical to the base unit).
+  List<ItemUnit> _lineUnits(_Line line) {
+    return line.units.where((u) {
+      if (u.unitName == line.item.unitName && u.factorMilli == 1000) {
+        return false;
+      }
+      final usable = _kind.isSalesSide ? u.forSale : u.forPurchase;
+      return usable || u.id == line.selectedUnit?.id;
+    }).toList();
+  }
+
+  Widget _unitDropdown(_Line line) {
+    final units = _lineUnits(line);
+    return _dropdown<String>(
+      label: 'الوحدة',
+      value: line.selectedUnit?.id ?? '',
+      icon: Icons.straighten_outlined,
+      items: [
+        DropdownMenuItem(
+          value: '',
+          child: Text(
+            line.item.unitName.isEmpty
+                ? 'الوحدة الأساسية'
+                : '${line.item.unitName} (أساسية)',
+          ),
+        ),
+        for (final u in units)
+          DropdownMenuItem(
+            value: u.id,
+            child: Text('${u.unitName} (×${formatQtyMilli(u.factorMilli)})'),
+          ),
+      ],
+      onChanged: (id) {
+        setState(() {
+          if (id == null || id.isEmpty) {
+            line.selectedUnit = null;
+            line.priceCtrl.text = formatMinor(_defaultPriceMinor(line.item));
+          } else {
+            final unit = units.firstWhere((u) => u.id == id);
+            line.selectedUnit = unit;
+            line.priceCtrl.text = formatMinor(_unitPriceMinor(line, unit));
+          }
+        });
+      },
     );
   }
 
@@ -1403,14 +2079,19 @@ class _DocumentEditorScreenState extends State<_DocumentEditorScreen> {
       }
       return r.cashAccountCode;
     }();
+    final remainingMinor = r.totalMinor + r.extraChargesMinor - r.paidMinor;
     final payText = !r.kind.affectsStock
         ? ''
         : r.onCredit
-        ? 'آجل'
-        : r.paidMinor < r.totalMinor
+        ? 'آجل — المتبقي ${money(remainingMinor, symbol)}'
+        : r.paidMinor < r.totalMinor + r.extraChargesMinor
         ? 'جزئي — الواصل ${money(r.paidMinor, symbol)}، '
-              'المتبقي ${money(r.totalMinor - r.paidMinor, symbol)}'
+              'المتبقي ${money(remainingMinor, symbol)}'
         : 'نقدي';
+    final originalNumber = () {
+      if (r.originalDocumentId == null) return '';
+      return widget.db.documentById(r.originalDocumentId!)?.number ?? '';
+    }();
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
       children: [
@@ -1446,6 +2127,16 @@ class _DocumentEditorScreenState extends State<_DocumentEditorScreen> {
                 if (r.kind.affectsStock && !r.onCredit)
                   _infoRow('حساب الصندوق/البنك', cashName),
                 _infoRow('رقم المرجع', r.referenceNo),
+                _infoRow('تاريخ الاستحقاق', r.dueDate),
+                _infoRow('رقم الشيك/التحويل', r.checkNo),
+                _infoRow('مركز التكلفة', r.costCenter),
+                _infoRow('الفرع', r.branchName),
+                _infoRow('رقم الشاحنة/بيان الإنزال', r.truckNo),
+                _infoRow('رقم الدفعة', r.batchNo),
+                _infoRow('المستند الأصلي', originalNumber),
+                if (r.discountBps > 0)
+                  _infoRow('نسبة الخصم', '${formatMinor(r.discountBps)}%'),
+                _infoRow('أنشأه', r.createdBy),
                 _infoRow('البيان', r.notes),
               ],
             ),
@@ -1458,7 +2149,11 @@ class _DocumentEditorScreenState extends State<_DocumentEditorScreen> {
             child: ListTile(
               title: Text(l.itemName),
               subtitle: Text(
-                '${formatQtyMilli(l.qtyMilli)} × ${money(l.unitPriceMinor, symbol)}',
+                '${formatQtyMilli(l.unitQtyMilli == 0 ? l.qtyMilli : l.unitQtyMilli)}'
+                '${l.unitName.isEmpty ? '' : ' ${l.unitName}'}'
+                ' × ${money(l.unitPriceMinor, symbol)}'
+                '${l.bonusQtyMilli > 0 ? ' • بونص: ${formatQtyMilli(divRound(l.bonusQtyMilli * 1000, l.unitFactorMilli))}' : ''}'
+                '${l.notes.isEmpty ? '' : '\n${l.notes}'}',
               ),
               trailing: Text(
                 money(l.lineTotalMinor, symbol),
@@ -1484,12 +2179,33 @@ class _DocumentEditorScreenState extends State<_DocumentEditorScreen> {
                   money(r.totalMinor, symbol),
                   bold: true,
                 ),
+                if (r.extraChargesMinor > 0) ...[
+                  _totalRow(
+                    'أعباء إضافية على التكلفة',
+                    money(r.extraChargesMinor, symbol),
+                  ),
+                  _totalRow(
+                    'المستحق مع الأعباء',
+                    money(r.totalMinor + r.extraChargesMinor, symbol),
+                    bold: true,
+                  ),
+                ],
+                _totalRow('الواصل', money(r.paidMinor, symbol)),
+                _totalRow('المتبقي', money(remainingMinor, symbol)),
                 if (r.rateScaled != rateScale)
                   _totalRow('بالعملة الأساسية', money(r.totalBaseMinor)),
               ],
             ),
           ),
         ),
+        if (r.kind == DocKind.quotation && r.status != 'reversed') ...[
+          const SizedBox(height: 20),
+          FilledButton.icon(
+            onPressed: _convertQuotation,
+            icon: const Icon(Icons.swap_horiz_outlined),
+            label: const Text('تحويل لفاتورة بيع'),
+          ),
+        ],
         if (r.status == 'posted') ...[
           const SizedBox(height: 20),
           FilledButton.icon(
@@ -1557,9 +2273,22 @@ class _ItemPickerSheetState extends State<_ItemPickerSheet> {
       final words = q.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
       final seed = words.reduce((a, b) => a.length >= b.length ? a : b);
       res = widget.db.items(search: seed, limit: 200).where((item) {
-        final hay = '${item.name} ${item.barcode}'.toLowerCase();
+        final hay =
+            '${item.name} ${item.nameEn} ${item.itemNo} '
+                    '${item.barcode} ${item.extraBarcodes}'
+                .toLowerCase();
         return words.every((w) => hay.contains(w.toLowerCase()));
       }).toList();
+      // Also match by item number / extra barcodes the seed search missed.
+      if (res.isEmpty) {
+        res = widget.db.items(limit: 500).where((item) {
+          final hay =
+              '${item.name} ${item.nameEn} ${item.itemNo} '
+                      '${item.barcode} ${item.extraBarcodes}'
+                  .toLowerCase();
+          return words.every((w) => hay.contains(w.toLowerCase()));
+        }).toList();
+      }
       if (exact != null) {
         res.removeWhere((i) => i.id == exact.id);
         res.insert(0, exact);
@@ -1574,6 +2303,10 @@ class _ItemPickerSheetState extends State<_ItemPickerSheet> {
   void _refresh() => setState(() => _results = _runSearch(_searchCtrl.text));
 
   void _pick(ItemInfo item) {
+    if (item.isStopped) {
+      showError(context, 'الصنف «${item.name}» موقوف ولا يمكن إضافته');
+      return;
+    }
     widget.onPick(item);
     // Refresh so the "in document" quantity badge updates; sheet stays open
     // so several items can be added in a row.
@@ -1660,11 +2393,17 @@ class _ItemPickerSheetState extends State<_ItemPickerSheet> {
                             'المتوفر: ${formatQtyMilli(item.qtyMilli)} ${item.unitName}',
                           )
                           ..write(' • $priceLabel: ${money(price)}');
+                        if (item.itemNo.isNotEmpty) {
+                          subtitle.write(' • رقم: ${item.itemNo}');
+                        }
                         if (item.barcode.isNotEmpty) {
                           subtitle.write(' • ${item.barcode}');
                         }
                         if (item.groupName.isNotEmpty) {
                           subtitle.write(' • ${item.groupName}');
+                        }
+                        if (item.isStopped) {
+                          subtitle.write(' • موقوف');
                         }
                         return ListTile(
                           title: Text(item.name),
@@ -1729,14 +2468,18 @@ class _VouchersScreenState extends State<VouchersScreen> {
   List<VoucherRecord> get _filtered {
     final q = _search.trim().toLowerCase();
     if (q.isEmpty) return _vouchers;
-    return _vouchers
-        .where(
-          (v) =>
-              v.number.toLowerCase().contains(q) ||
-              v.partyName.toLowerCase().contains(q) ||
-              v.notes.toLowerCase().contains(q),
-        )
-        .toList();
+    return _vouchers.where((v) {
+      final hay =
+          '${v.number} ${v.partyName} ${v.payerName} ${v.invoiceNo} '
+                  '${v.checkNo} ${v.referenceNo} ${v.notes} '
+                  '${_names[v.cashAccountCode] ?? ''} '
+                  '${_names[v.otherAccountCode] ?? ''}'
+              .toLowerCase();
+      return q
+          .split(RegExp(r'\s+'))
+          .where((w) => w.isNotEmpty)
+          .every((w) => hay.contains(w));
+    }).toList();
   }
 
   Future<void> _add() async {
@@ -1792,6 +2535,16 @@ class _VouchersScreenState extends State<VouchersScreen> {
                 'الحساب الآخر',
                 _names[v.otherAccountCode] ?? v.otherAccountCode,
               ),
+              _infoRow('تاريخ الاستحقاق', v.dueDate),
+              _infoRow('رقم الشيك/التحويل', v.checkNo),
+              _infoRow('رقم الفاتورة', v.invoiceNo),
+              _infoRow('مركز التكلفة', v.costCenter),
+              _infoRow('الفرع', v.branchName),
+              _infoRow(
+                v.kind == 'receipt' ? 'اسم الدافع' : 'اسم المستلم',
+                v.payerName,
+              ),
+              _infoRow('المرجع', v.referenceNo),
               _infoRow('البيان', v.notes),
             ],
           ),
@@ -1827,7 +2580,7 @@ class _VouchersScreenState extends State<VouchersScreen> {
       body: Column(
         children: [
           SearchField(
-            hint: 'بحث برقم السند أو الطرف أو البيان',
+            hint: 'بحث برقم السند أو الاسم أو رقم الفاتورة',
             onChanged: (v) => setState(() => _search = v),
           ),
           Expanded(
@@ -1852,15 +2605,30 @@ class _VouchersScreenState extends State<VouchersScreen> {
                           '\n${_isReceipt ? 'إلى' : 'من'}: ${_names[v.cashAccountCode] ?? v.cashAccountCode}'
                           ' • ${_isReceipt ? 'من' : 'إلى'}: ${_names[v.otherAccountCode] ?? v.otherAccountCode}',
                         );
+                      if (v.payerName.isNotEmpty) {
+                        subtitle.write(
+                          '\n${_isReceipt ? 'الدافع' : 'المستلم'}: ${v.payerName}',
+                        );
+                      }
+                      if (v.invoiceNo.isNotEmpty) {
+                        subtitle.write('\nالفاتورة: ${v.invoiceNo}');
+                      }
                       if (v.notes.isNotEmpty) {
                         subtitle.write('\n${v.notes}');
                       }
+                      final kindColor = _isReceipt
+                          ? Colors.green.shade700
+                          : Colors.red.shade700;
                       return Card(
                         child: ListTile(
-                          leading: Icon(
-                            _isReceipt
-                                ? Icons.south_west_outlined
-                                : Icons.north_east_outlined,
+                          leading: CircleAvatar(
+                            backgroundColor: kindColor.withValues(alpha: 0.12),
+                            child: Icon(
+                              _isReceipt
+                                  ? Icons.south_west_outlined
+                                  : Icons.north_east_outlined,
+                              color: kindColor,
+                            ),
                           ),
                           title: Text(
                             v.number,
@@ -1877,8 +2645,9 @@ class _VouchersScreenState extends State<VouchersScreen> {
                                 children: [
                                   Text(
                                     money(v.amountMinor, symbol),
-                                    style: const TextStyle(
+                                    style: TextStyle(
                                       fontWeight: FontWeight.bold,
+                                      color: kindColor,
                                     ),
                                   ),
                                   const SizedBox(height: 4),
@@ -1943,8 +2712,17 @@ class _VoucherEditorScreenState extends State<_VoucherEditorScreen> {
   final _rateCtrl = TextEditingController();
   final _refCtrl = TextEditingController();
   final _notesCtrl = TextEditingController();
+  String _dueDate = '';
+  final _checkCtrl = TextEditingController();
+  final _invoiceCtrl = TextEditingController();
+  final _costCenterCtrl = TextEditingController();
+  final _branchCtrl = TextEditingController();
+  final _payerCtrl = TextEditingController();
+  int? _partyBalanceMinor;
 
   bool get _isReceipt => widget.kind == 'receipt';
+  Color get _kindColor =>
+      _isReceipt ? Colors.green.shade700 : Colors.red.shade700;
 
   String get _receivablesCode {
     final c = widget.db.setting('acc_customers', Acc.receivables);
@@ -1990,6 +2768,11 @@ class _VoucherEditorScreenState extends State<_VoucherEditorScreen> {
     _rateCtrl.dispose();
     _refCtrl.dispose();
     _notesCtrl.dispose();
+    _checkCtrl.dispose();
+    _invoiceCtrl.dispose();
+    _costCenterCtrl.dispose();
+    _branchCtrl.dispose();
+    _payerCtrl.dispose();
     super.dispose();
   }
 
@@ -2053,6 +2836,12 @@ class _VoucherEditorScreenState extends State<_VoucherEditorScreen> {
         partyId: _partyId,
         notes: _notesCtrl.text.trim(),
         referenceNo: _refCtrl.text.trim(),
+        dueDate: _dueDate,
+        checkNo: _checkCtrl.text.trim(),
+        invoiceNo: _invoiceCtrl.text.trim(),
+        costCenter: _costCenterCtrl.text.trim(),
+        branchName: _branchCtrl.text.trim(),
+        payerName: _payerCtrl.text.trim(),
       );
       if (!mounted) return;
       final messenger = ScaffoldMessenger.of(context);
@@ -2085,6 +2874,7 @@ class _VoucherEditorScreenState extends State<_VoucherEditorScreen> {
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
           child: FilledButton.icon(
             onPressed: _saving ? null : _save,
+            style: FilledButton.styleFrom(backgroundColor: _kindColor),
             icon: const Icon(Icons.check_circle_outline),
             label: const Text('حفظ وترحيل السند'),
           ),
@@ -2116,8 +2906,18 @@ class _VoucherEditorScreenState extends State<_VoucherEditorScreen> {
                   ),
                 ),
             ],
-            onChanged: (v) => setState(() => _partyId = v),
+            onChanged: (v) => setState(() {
+              _partyId = v;
+              _partyBalanceMinor = v == null
+                  ? null
+                  : _lookupPartyBalance(widget.db, v);
+            }),
           ),
+          if (_partyId != null && _partyBalanceMinor != null)
+            _partyBalanceBanner(
+              _isReceipt ? 'العميل' : 'المورد',
+              _partyBalanceMinor!,
+            ),
           const SizedBox(height: 12),
           _dropdown<String>(
             label: 'الحساب الآخر',
@@ -2207,7 +3007,140 @@ class _VoucherEditorScreenState extends State<_VoucherEditorScreen> {
               icon: Icons.notes_outlined,
             ),
           ),
+          const SizedBox(height: 12),
+          Card(
+            child: ExpansionTile(
+              title: const Text('حقول إضافية'),
+              leading: const Icon(Icons.tune_outlined),
+              childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: _OptionalDateField(
+                        label: 'تاريخ الاستحقاق',
+                        value: _dueDate,
+                        onChanged: (v) => setState(() => _dueDate = v),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: TextField(
+                        controller: _checkCtrl,
+                        textDirection: TextDirection.ltr,
+                        decoration: fieldDeco(
+                          'رقم الشيك/التحويل',
+                          icon: Icons.receipt_outlined,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _invoiceCtrl,
+                        textDirection: TextDirection.ltr,
+                        decoration: fieldDeco(
+                          'رقم الفاتورة',
+                          icon: Icons.description_outlined,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: TextField(
+                        controller: _payerCtrl,
+                        decoration: fieldDeco(
+                          _isReceipt ? 'اسم الدافع' : 'اسم المستلم',
+                          icon: Icons.person_outline,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _costCenterCtrl,
+                        decoration: fieldDeco(
+                          'مركز التكلفة',
+                          icon: Icons.hub_outlined,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: TextField(
+                        controller: _branchCtrl,
+                        decoration: fieldDeco(
+                          'الفرع',
+                          icon: Icons.storefront_outlined,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          _balancesCard(),
         ],
+      ),
+    );
+  }
+
+  /// Current balances (base currency) before saving the voucher.
+  Widget _balancesCard() {
+    String balanceText(int balance) =>
+        '${money(balance.abs())} ${balance > 0
+                ? 'مدين'
+                : balance < 0
+                ? 'دائن'
+                : ''}'
+            .trim();
+    final cashName = () {
+      for (final o in _cashOpts) {
+        if (o.code == _cashCode) return o.name;
+      }
+      return _cashCode;
+    }();
+    final otherName = () {
+      for (final a in _otherAccounts) {
+        if (a.code == _otherCode) return a.nameAr;
+      }
+      return _otherCode ?? '';
+    }();
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'الأرصدة الحالية قبل الحفظ (بالعملة الأساسية)',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 8),
+            _totalRow(
+              'رصيد $cashName',
+              balanceText(widget.db.accountBalance(_cashCode)),
+            ),
+            if (_otherCode != null)
+              _totalRow(
+                'رصيد الحساب الآخر ($otherName)',
+                balanceText(widget.db.accountBalance(_otherCode!)),
+              ),
+          ],
+        ),
       ),
     );
   }

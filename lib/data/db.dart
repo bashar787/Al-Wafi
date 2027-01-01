@@ -80,6 +80,16 @@ CREATE TABLE IF NOT EXISTS accounts(
   id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, name_ar TEXT NOT NULL,
   type TEXT NOT NULL, parent_code TEXT NOT NULL DEFAULT '',
   is_group INTEGER NOT NULL DEFAULT 0,
+  manual_no TEXT NOT NULL DEFAULT '', rank INTEGER NOT NULL DEFAULT 0,
+  level INTEGER NOT NULL DEFAULT 1, pricing_level TEXT NOT NULL DEFAULT '',
+  linked_type TEXT NOT NULL DEFAULT '', branch_name TEXT NOT NULL DEFAULT '',
+  group_name TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '',
+  address TEXT NOT NULL DEFAULT '', min_balance_minor INTEGER NOT NULL DEFAULT 0,
+  max_balance_minor INTEGER NOT NULL DEFAULT 0, notes TEXT NOT NULL DEFAULT '',
+  is_stopped INTEGER NOT NULL DEFAULT 0,
+  show_in_financial INTEGER NOT NULL DEFAULT 1,
+  commission_bps INTEGER NOT NULL DEFAULT 0,
+  active_currencies TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS parties(
   id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL,
@@ -100,6 +110,26 @@ CREATE TABLE IF NOT EXISTS items(
   min_qty_milli INTEGER NOT NULL DEFAULT 0,
   image_path TEXT NOT NULL DEFAULT '', expiry_date TEXT NOT NULL DEFAULT '',
   serial_no TEXT NOT NULL DEFAULT '',
+  name_en TEXT NOT NULL DEFAULT '', item_no TEXT NOT NULL DEFAULT '',
+  extra_barcodes TEXT NOT NULL DEFAULT '',
+  sale_currency TEXT NOT NULL DEFAULT 'YER',
+  purchase_currency TEXT NOT NULL DEFAULT 'YER',
+  stock_currency TEXT NOT NULL DEFAULT 'YER',
+  min_sale_price_minor INTEGER NOT NULL DEFAULT 0,
+  max_sale_price_minor INTEGER NOT NULL DEFAULT 0,
+  special_price_minor INTEGER NOT NULL DEFAULT 0,
+  shelf TEXT NOT NULL DEFAULT '', commission_bps INTEGER NOT NULL DEFAULT 0,
+  reorder_qty_milli INTEGER NOT NULL DEFAULT 0,
+  item_type TEXT NOT NULL DEFAULT 'goods',
+  is_scale INTEGER NOT NULL DEFAULT 0, grade TEXT NOT NULL DEFAULT 'normal',
+  allow_below_cost INTEGER NOT NULL DEFAULT 0,
+  allow_negative INTEGER NOT NULL DEFAULT 0,
+  expiry_alert_days INTEGER NOT NULL DEFAULT 0,
+  is_stopped INTEGER NOT NULL DEFAULT 0,
+  default_qty_milli INTEGER NOT NULL DEFAULT 1000,
+  profit_bps INTEGER NOT NULL DEFAULT 0,
+  max_profit_bps INTEGER NOT NULL DEFAULT 0,
+  max_discount_bps INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS stock_balances(
   item_id TEXT NOT NULL REFERENCES items(id),
@@ -124,13 +154,23 @@ CREATE TABLE IF NOT EXISTS documents(
   total_base_minor INTEGER NOT NULL DEFAULT 0,
   journal_id TEXT, notes TEXT NOT NULL DEFAULT '',
   reference_no TEXT NOT NULL DEFAULT '', paid_minor INTEGER NOT NULL DEFAULT 0,
+  due_date TEXT NOT NULL DEFAULT '', check_no TEXT NOT NULL DEFAULT '',
+  cost_center TEXT NOT NULL DEFAULT '', branch_name TEXT NOT NULL DEFAULT '',
+  truck_no TEXT NOT NULL DEFAULT '', batch_no TEXT NOT NULL DEFAULT '',
+  original_document_id TEXT, discount_bps INTEGER NOT NULL DEFAULT 0,
+  extra_charges_minor INTEGER NOT NULL DEFAULT 0,
+  created_by TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL, posted_at TEXT);
 CREATE TABLE IF NOT EXISTS document_lines(
   id TEXT PRIMARY KEY,
   document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
   item_id TEXT NOT NULL REFERENCES items(id),
   qty_milli INTEGER NOT NULL, unit_price_minor INTEGER NOT NULL,
-  line_total_minor INTEGER NOT NULL, cost_minor INTEGER NOT NULL DEFAULT 0);
+  line_total_minor INTEGER NOT NULL, cost_minor INTEGER NOT NULL DEFAULT 0,
+  unit_name TEXT NOT NULL DEFAULT '', unit_qty_milli INTEGER NOT NULL DEFAULT 0,
+  unit_factor_milli INTEGER NOT NULL DEFAULT 1000,
+  bonus_qty_milli INTEGER NOT NULL DEFAULT 0,
+  notes TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS vouchers(
   id TEXT PRIMARY KEY, kind TEXT NOT NULL, number TEXT NOT NULL UNIQUE,
   date TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'posted',
@@ -141,18 +181,29 @@ CREATE TABLE IF NOT EXISTS vouchers(
   cash_account_code TEXT NOT NULL, other_account_code TEXT NOT NULL,
   journal_id TEXT, notes TEXT NOT NULL DEFAULT '',
   reference_no TEXT NOT NULL DEFAULT '',
+  due_date TEXT NOT NULL DEFAULT '', check_no TEXT NOT NULL DEFAULT '',
+  invoice_no TEXT NOT NULL DEFAULT '', cost_center TEXT NOT NULL DEFAULT '',
+  branch_name TEXT NOT NULL DEFAULT '', payer_name TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS journals(
   id TEXT PRIMARY KEY, number TEXT NOT NULL UNIQUE, date TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'posted', source_type TEXT NOT NULL,
   source_id TEXT, memo TEXT NOT NULL DEFAULT '',
-  reversal_of TEXT, created_at TEXT NOT NULL);
+  reversal_of TEXT, cost_center TEXT NOT NULL DEFAULT '',
+  branch_name TEXT NOT NULL DEFAULT '', reference_no TEXT NOT NULL DEFAULT '',
+  journal_type TEXT NOT NULL DEFAULT 'daily',
+  created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS journal_lines(
   id TEXT PRIMARY KEY,
   journal_id TEXT NOT NULL REFERENCES journals(id) ON DELETE CASCADE,
   account_code TEXT NOT NULL, debit_minor INTEGER NOT NULL DEFAULT 0,
   credit_minor INTEGER NOT NULL DEFAULT 0,
-  party_id TEXT REFERENCES parties(id), memo TEXT NOT NULL DEFAULT '');
+  party_id TEXT REFERENCES parties(id), memo TEXT NOT NULL DEFAULT '',
+  currency_code TEXT NOT NULL DEFAULT 'YER',
+  rate_scaled INTEGER NOT NULL DEFAULT $rateScale,
+  debit_foreign_minor INTEGER NOT NULL DEFAULT 0,
+  credit_foreign_minor INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS stock_movements(
   id TEXT PRIMARY KEY, date TEXT NOT NULL,
   item_id TEXT NOT NULL REFERENCES items(id),
@@ -183,6 +234,19 @@ CREATE TABLE IF NOT EXISTS employees(
   job_id TEXT REFERENCES job_types(id), branch_id TEXT REFERENCES branches(id),
   salary_account_code TEXT NOT NULL DEFAULT '${Acc.operatingExpense}',
   created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS item_units(
+  id TEXT PRIMARY KEY, item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  unit_name TEXT NOT NULL, factor_milli INTEGER NOT NULL DEFAULT 1000,
+  purchase_price_minor INTEGER NOT NULL DEFAULT 0,
+  min_sale_price_minor INTEGER NOT NULL DEFAULT 0,
+  sale_price_minor INTEGER NOT NULL DEFAULT 0,
+  wholesale_price_minor INTEGER NOT NULL DEFAULT 0,
+  special_price_minor INTEGER NOT NULL DEFAULT 0,
+  max_sale_price_minor INTEGER NOT NULL DEFAULT 0,
+  barcode TEXT NOT NULL DEFAULT '', extra_barcodes TEXT NOT NULL DEFAULT '',
+  for_stock INTEGER NOT NULL DEFAULT 1, for_purchase INTEGER NOT NULL DEFAULT 1,
+  for_sale INTEGER NOT NULL DEFAULT 1,
+  UNIQUE(item_id, unit_name));
 CREATE INDEX IF NOT EXISTS idx_doc_date ON documents(date, kind, status);
 CREATE INDEX IF NOT EXISTS idx_doc_party ON documents(party_id);
 CREATE INDEX IF NOT EXISTS idx_jl_account ON journal_lines(account_code);
@@ -248,6 +312,8 @@ CREATE INDEX IF NOT EXISTS idx_parties_name ON parties(name);
         'report_decimals': '2',
         'reference_in_reports': '1',
         'allow_cash_overdraft': '0',
+        'allow_below_cost': '0',
+        'allow_negative_stock': '0',
         'commission_bps': '0',
         'branch_scoped_lists': '0',
         'clear_after_save': '1',
@@ -287,11 +353,17 @@ CREATE INDEX IF NOT EXISTS idx_parties_name ON parties(name);
       );
       const chart = <List<Object>>[
         ['1000', 'الأصول', 'asset', '', 1],
-        [Acc.cash, 'الصندوق', 'asset', '1000', 0],
-        [Acc.bank, 'البنك', 'asset', '1000', 0],
-        [Acc.receivables, 'ذمم العملاء', 'asset', '1000', 0],
-        [Acc.inventory, 'المخزون', 'asset', '1000', 0],
-        [Acc.taxInput, 'ضريبة مدخلات', 'asset', '1000', 0],
+        ['1010', 'أصول ثابتة', 'asset', '1000', 1],
+        ['1011', 'وسائل نقل', 'asset', '1010', 0],
+        ['1012', 'أجهزة ومعدات', 'asset', '1010', 0],
+        ['1013', 'أثاث ومفروشات', 'asset', '1010', 0],
+        ['1014', 'أصول ثابتة أخرى', 'asset', '1010', 0],
+        ['1020', 'أصول متداولة', 'asset', '1000', 1],
+        [Acc.cash, 'الصندوق', 'asset', '1020', 0],
+        [Acc.bank, 'البنك', 'asset', '1020', 0],
+        [Acc.receivables, 'ذمم العملاء', 'asset', '1020', 0],
+        [Acc.inventory, 'المخزون', 'asset', '1020', 0],
+        [Acc.taxInput, 'ضريبة مدخلات', 'asset', '1020', 0],
         ['2000', 'الخصوم', 'liability', '', 1],
         [Acc.payables, 'ذمم الموردين', 'liability', '2000', 0],
         [Acc.taxPayable, 'ضريبة مستحقة', 'liability', '2000', 0],
@@ -465,6 +537,20 @@ FROM accounts a ORDER BY a.code''');
             parentCode: r['parent_code'] as String,
             isGroup: (r['is_group'] as int) == 1,
             balanceMinor: withBalances ? r['balance'] as int : 0,
+            manualNo: (r['manual_no'] as String?) ?? '',
+            rank: (r['rank'] as int?) ?? 0,
+            level: (r['level'] as int?) ?? 1,
+            pricingLevel: (r['pricing_level'] as String?) ?? '',
+            linkedType: (r['linked_type'] as String?) ?? '',
+            branchName: (r['branch_name'] as String?) ?? '',
+            groupName: (r['group_name'] as String?) ?? '',
+            phone: (r['phone'] as String?) ?? '',
+            address: (r['address'] as String?) ?? '',
+            minBalanceMinor: (r['min_balance_minor'] as int?) ?? 0,
+            maxBalanceMinor: (r['max_balance_minor'] as int?) ?? 0,
+            notes: (r['notes'] as String?) ?? '',
+            isStopped: ((r['is_stopped'] as int?) ?? 0) == 1,
+            showInFinancial: ((r['show_in_financial'] as int?) ?? 1) == 1,
           ),
         )
         .toList();
@@ -475,6 +561,19 @@ FROM accounts a ORDER BY a.code''');
     required String nameAr,
     required String type,
     String parentCode = '',
+    bool isGroup = false,
+    String manualNo = '',
+    int rank = 0,
+    String pricingLevel = '',
+    String linkedType = '',
+    String branchName = '',
+    String groupName = '',
+    String phone = '',
+    String address = '',
+    int minBalanceMinor = 0,
+    int maxBalanceMinor = 0,
+    String notes = '',
+    bool isStopped = false,
   }) {
     if (code.trim().isEmpty || nameAr.trim().isEmpty) {
       throw ArgumentError('رمز الحساب واسمه مطلوبان');
@@ -485,14 +584,35 @@ FROM accounts a ORDER BY a.code''');
       ]);
       if (exists.isNotEmpty) throw StateError('رمز الحساب موجود مسبقاً');
       final id = newUuid();
+      var level = 1;
+      if (parentCode.isNotEmpty) {
+        final pr = _db.select('SELECT level FROM accounts WHERE code=?', [
+          parentCode,
+        ]);
+        if (pr.isNotEmpty) level = (pr.first['level'] as int) + 1;
+      }
       _db.execute(
-        'INSERT INTO accounts(id,code,name_ar,type,parent_code,is_group,created_at,updated_at) VALUES(?,?,?,?,?,0,?,?)',
+        'INSERT INTO accounts(id,code,name_ar,type,parent_code,is_group,manual_no,rank,level,pricing_level,linked_type,branch_name,group_name,phone,address,min_balance_minor,max_balance_minor,notes,is_stopped,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
         [
           id,
           code.trim(),
           nameAr.trim(),
           type,
           parentCode,
+          isGroup ? 1 : 0,
+          manualNo,
+          rank,
+          level,
+          pricingLevel,
+          linkedType,
+          branchName,
+          groupName,
+          phone,
+          address,
+          minBalanceMinor,
+          maxBalanceMinor,
+          notes,
+          isStopped ? 1 : 0,
           _nowIso(),
           _nowIso(),
         ],
@@ -691,9 +811,9 @@ SELECT i.*, COALESCE(g.name,'') AS group_name,
    THEN SUM(qty_milli*avg_cost_minor)/SUM(qty_milli) ELSE 0 END
    FROM stock_balances WHERE item_id=i.id),0) AS avg_cost
 FROM items i LEFT JOIN item_groups g ON g.id=i.group_id
-WHERE i.name LIKE ? OR i.barcode LIKE ?
+WHERE i.name LIKE ? OR i.barcode LIKE ? OR i.name_en LIKE ? OR i.item_no LIKE ? OR i.extra_barcodes LIKE ?
 ORDER BY i.name LIMIT ?''',
-      ['%$search%', '%$search%', limit],
+      ['%$search%', '%$search%', '%$search%', '%$search%', '%$search%', limit],
     );
     return rs.map(_itemFromRow).toList();
   }
@@ -707,8 +827,8 @@ SELECT i.*, COALESCE(g.name,'') AS group_name,
    THEN SUM(qty_milli*avg_cost_minor)/SUM(qty_milli) ELSE 0 END
    FROM stock_balances WHERE item_id=i.id),0) AS avg_cost
 FROM items i LEFT JOIN item_groups g ON g.id=i.group_id
-WHERE i.barcode=? AND i.barcode<>'' LIMIT 1''',
-      [barcode],
+WHERE (i.barcode=? AND i.barcode<>'') OR i.extra_barcodes LIKE ? LIMIT 1''',
+      [barcode, '%$barcode%'],
     );
     return rs.isEmpty ? null : _itemFromRow(rs.first);
   }
@@ -726,6 +846,22 @@ WHERE i.barcode=? AND i.barcode<>'' LIMIT 1''',
     minQtyMilli: r['min_qty_milli'] as int,
     qtyMilli: r['qty'] as int,
     avgCostMinor: r['avg_cost'] as int,
+    nameEn: (r['name_en'] as String?) ?? '',
+    itemNo: (r['item_no'] as String?) ?? '',
+    extraBarcodes: (r['extra_barcodes'] as String?) ?? '',
+    saleCurrency: (r['sale_currency'] as String?) ?? 'YER',
+    purchaseCurrency: (r['purchase_currency'] as String?) ?? 'YER',
+    minSalePriceMinor: (r['min_sale_price_minor'] as int?) ?? 0,
+    maxSalePriceMinor: (r['max_sale_price_minor'] as int?) ?? 0,
+    specialPriceMinor: (r['special_price_minor'] as int?) ?? 0,
+    shelf: (r['shelf'] as String?) ?? '',
+    itemType: (r['item_type'] as String?) ?? 'goods',
+    isStopped: ((r['is_stopped'] as int?) ?? 0) == 1,
+    allowBelowCost: ((r['allow_below_cost'] as int?) ?? 0) == 1,
+    allowNegative: ((r['allow_negative'] as int?) ?? 0) == 1,
+    defaultQtyMilli: (r['default_qty_milli'] as int?) ?? 1000,
+    profitBps: (r['profit_bps'] as int?) ?? 0,
+    expiryDate: (r['expiry_date'] as String?) ?? '',
   );
 
   String saveItem({
@@ -738,6 +874,22 @@ WHERE i.barcode=? AND i.barcode<>'' LIMIT 1''',
     int wholesalePriceMinor = 0,
     int purchasePriceMinor = 0,
     int minQtyMilli = 0,
+    String nameEn = '',
+    String itemNo = '',
+    String extraBarcodes = '',
+    String saleCurrency = 'YER',
+    String purchaseCurrency = 'YER',
+    int minSalePriceMinor = 0,
+    int maxSalePriceMinor = 0,
+    int specialPriceMinor = 0,
+    String shelf = '',
+    String itemType = 'goods',
+    bool isStopped = false,
+    bool allowBelowCost = false,
+    bool allowNegative = false,
+    int defaultQtyMilli = 1000,
+    int profitBps = 0,
+    String expiryDate = '',
   }) {
     if (name.trim().isEmpty) throw ArgumentError('اسم الصنف مطلوب');
     return _tx(() {
@@ -751,7 +903,7 @@ WHERE i.barcode=? AND i.barcode<>'' LIMIT 1''',
       if (id == null) {
         final newId = newUuid();
         _db.execute(
-          'INSERT INTO items(id,name,barcode,group_id,unit_name,sale_price_minor,wholesale_price_minor,purchase_price_minor,min_qty_milli,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+          'INSERT INTO items(id,name,barcode,group_id,unit_name,sale_price_minor,wholesale_price_minor,purchase_price_minor,min_qty_milli,name_en,item_no,extra_barcodes,sale_currency,purchase_currency,min_sale_price_minor,max_sale_price_minor,special_price_minor,shelf,item_type,is_stopped,allow_below_cost,allow_negative,default_qty_milli,profit_bps,expiry_date,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
           [
             newId,
             name.trim(),
@@ -762,6 +914,22 @@ WHERE i.barcode=? AND i.barcode<>'' LIMIT 1''',
             wholesalePriceMinor,
             purchasePriceMinor,
             minQtyMilli,
+            nameEn,
+            itemNo,
+            extraBarcodes,
+            saleCurrency,
+            purchaseCurrency,
+            minSalePriceMinor,
+            maxSalePriceMinor,
+            specialPriceMinor,
+            shelf,
+            itemType,
+            isStopped ? 1 : 0,
+            allowBelowCost ? 1 : 0,
+            allowNegative ? 1 : 0,
+            defaultQtyMilli,
+            profitBps,
+            expiryDate,
             _nowIso(),
             _nowIso(),
           ],
@@ -771,7 +939,7 @@ WHERE i.barcode=? AND i.barcode<>'' LIMIT 1''',
         return newId;
       }
       _db.execute(
-        'UPDATE items SET name=?,barcode=?,group_id=?,unit_name=?,sale_price_minor=?,wholesale_price_minor=?,purchase_price_minor=?,min_qty_milli=?,updated_at=? WHERE id=?',
+        'UPDATE items SET name=?,barcode=?,group_id=?,unit_name=?,sale_price_minor=?,wholesale_price_minor=?,purchase_price_minor=?,min_qty_milli=?,name_en=?,item_no=?,extra_barcodes=?,sale_currency=?,purchase_currency=?,min_sale_price_minor=?,max_sale_price_minor=?,special_price_minor=?,shelf=?,item_type=?,is_stopped=?,allow_below_cost=?,allow_negative=?,default_qty_milli=?,profit_bps=?,expiry_date=?,updated_at=? WHERE id=?',
         [
           name.trim(),
           barcode.trim(),
@@ -781,6 +949,22 @@ WHERE i.barcode=? AND i.barcode<>'' LIMIT 1''',
           wholesalePriceMinor,
           purchasePriceMinor,
           minQtyMilli,
+          nameEn,
+          itemNo,
+          extraBarcodes,
+          saleCurrency,
+          purchaseCurrency,
+          minSalePriceMinor,
+          maxSalePriceMinor,
+          specialPriceMinor,
+          shelf,
+          itemType,
+          isStopped ? 1 : 0,
+          allowBelowCost ? 1 : 0,
+          allowNegative ? 1 : 0,
+          defaultQtyMilli,
+          profitBps,
+          expiryDate,
           _nowIso(),
           id,
         ],
@@ -790,6 +974,111 @@ WHERE i.barcode=? AND i.barcode<>'' LIMIT 1''',
       return id;
     });
   }
+
+  List<ItemUnit> itemUnits(String itemId) {
+    final rs = _db.select(
+      'SELECT * FROM item_units WHERE item_id=? ORDER BY factor_milli',
+      [itemId],
+    );
+    return rs
+        .map(
+          (r) => ItemUnit(
+            id: r['id'] as String,
+            itemId: r['item_id'] as String,
+            unitName: r['unit_name'] as String,
+            factorMilli: r['factor_milli'] as int,
+            purchasePriceMinor: r['purchase_price_minor'] as int,
+            minSalePriceMinor: r['min_sale_price_minor'] as int,
+            salePriceMinor: r['sale_price_minor'] as int,
+            wholesalePriceMinor: r['wholesale_price_minor'] as int,
+            specialPriceMinor: r['special_price_minor'] as int,
+            maxSalePriceMinor: r['max_sale_price_minor'] as int,
+            barcode: r['barcode'] as String,
+            extraBarcodes: r['extra_barcodes'] as String,
+            forStock: (r['for_stock'] as int) == 1,
+            forPurchase: (r['for_purchase'] as int) == 1,
+            forSale: (r['for_sale'] as int) == 1,
+          ),
+        )
+        .toList();
+  }
+
+  String saveItemUnit({
+    String? id,
+    required String itemId,
+    required String unitName,
+    required int factorMilli,
+    int purchasePriceMinor = 0,
+    int minSalePriceMinor = 0,
+    int salePriceMinor = 0,
+    int wholesalePriceMinor = 0,
+    int specialPriceMinor = 0,
+    int maxSalePriceMinor = 0,
+    String barcode = '',
+    String extraBarcodes = '',
+    bool forStock = true,
+    bool forPurchase = true,
+    bool forSale = true,
+  }) {
+    if (unitName.trim().isEmpty) throw ArgumentError('اسم الوحدة مطلوب');
+    if (factorMilli <= 0) throw ArgumentError('معامل العبوة أكبر من صفر');
+    return _tx(() {
+      if (id == null) {
+        final newId = newUuid();
+        _db.execute(
+          'INSERT INTO item_units(id,item_id,unit_name,factor_milli,purchase_price_minor,min_sale_price_minor,sale_price_minor,wholesale_price_minor,special_price_minor,max_sale_price_minor,barcode,extra_barcodes,for_stock,for_purchase,for_sale) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+          [
+            newId,
+            itemId,
+            unitName.trim(),
+            factorMilli,
+            purchasePriceMinor,
+            minSalePriceMinor,
+            salePriceMinor,
+            wholesalePriceMinor,
+            specialPriceMinor,
+            maxSalePriceMinor,
+            barcode,
+            extraBarcodes,
+            forStock ? 1 : 0,
+            forPurchase ? 1 : 0,
+            forSale ? 1 : 0,
+          ],
+        );
+        _audit('إضافة وحدة صنف', 'item_units', newId, unitName.trim());
+        _outbox('item_units', newId, 'create');
+        return newId;
+      }
+      _db.execute(
+        'UPDATE item_units SET unit_name=?,factor_milli=?,purchase_price_minor=?,min_sale_price_minor=?,sale_price_minor=?,wholesale_price_minor=?,special_price_minor=?,max_sale_price_minor=?,barcode=?,extra_barcodes=?,for_stock=?,for_purchase=?,for_sale=? WHERE id=?',
+        [
+          unitName.trim(),
+          factorMilli,
+          purchasePriceMinor,
+          minSalePriceMinor,
+          salePriceMinor,
+          wholesalePriceMinor,
+          specialPriceMinor,
+          maxSalePriceMinor,
+          barcode,
+          extraBarcodes,
+          forStock ? 1 : 0,
+          forPurchase ? 1 : 0,
+          forSale ? 1 : 0,
+          id,
+        ],
+      );
+      _audit('تعديل وحدة صنف', 'item_units', id, unitName.trim());
+      _outbox('item_units', id, 'update');
+      return id;
+    });
+  }
+
+  void deleteItemUnit(String id) => _tx(() {
+    _db.execute('DELETE FROM item_units WHERE id=?', [id]);
+    _audit('حذف وحدة صنف', 'item_units', id, '');
+    _outbox('item_units', id, 'delete');
+  });
 
   void deleteItem(String id) => _tx(() {
     final used = _db.select(
@@ -955,6 +1244,10 @@ WHERE i.barcode=? AND i.barcode<>'' LIMIT 1''',
     required String memo,
     required List<JournalLineDraft> lines,
     String? reversalOf,
+    String costCenter = '',
+    String branchName = '',
+    String referenceNo = '',
+    String journalType = 'daily',
   }) {
     final effective = lines
         .where((l) => l.debitMinor != 0 || l.creditMinor != 0)
@@ -966,8 +1259,21 @@ WHERE i.barcode=? AND i.barcode<>'' LIMIT 1''',
     final id = newUuid();
     final number = _nextNumber('journal', 'JE');
     _db.execute(
-      'INSERT INTO journals(id,number,date,status,source_type,source_id,memo,reversal_of,created_at) VALUES(?,?,?,\'posted\',?,?,?,?,?)',
-      [id, number, date, sourceType, sourceId, memo, reversalOf, _nowIso()],
+      'INSERT INTO journals(id,number,date,status,source_type,source_id,memo,reversal_of,cost_center,branch_name,reference_no,journal_type,created_at) VALUES(?,?,?,\'posted\',?,?,?,?,?,?,?,?,?)',
+      [
+        id,
+        number,
+        date,
+        sourceType,
+        sourceId,
+        memo,
+        reversalOf,
+        costCenter,
+        branchName,
+        referenceNo,
+        journalType,
+        _nowIso(),
+      ],
     );
     for (final l in effective) {
       _db.execute(
@@ -1005,6 +1311,10 @@ FROM journals j ORDER BY j.date DESC, j.created_at DESC LIMIT ?''',
             sourceId: r['source_id'] as String?,
             memo: r['memo'] as String,
             totalMinor: r['total'] as int,
+            costCenter: (r['cost_center'] as String?) ?? '',
+            branchName: (r['branch_name'] as String?) ?? '',
+            referenceNo: (r['reference_no'] as String?) ?? '',
+            journalType: (r['journal_type'] as String?) ?? 'daily',
           ),
         )
         .toList();
@@ -1065,6 +1375,38 @@ WHERE jl.journal_id=? ORDER BY jl.debit_minor DESC''',
         ],
       );
       _audit('قيد يدوي', 'journals', id, memo);
+      _outbox('journals', id, 'create');
+      return id;
+    });
+  }
+
+  /// Multi-line manual journal («عليكم»/«لكم» rows), balanced check inside.
+  String addJournalLines({
+    required String date,
+    required List<JournalLineDraft> lines,
+    String memo = '',
+    String costCenter = '',
+    String branchName = '',
+    String referenceNo = '',
+    String journalType = 'daily',
+  }) {
+    if (lines.length < 2) {
+      throw ArgumentError('القيد يحتاج سطرين على الأقل');
+    }
+    return _tx(() {
+      final id = _insertJournal(
+        date: date,
+        sourceType: 'manual',
+        sourceId: null,
+        memo: memo,
+        lines: lines,
+        costCenter: costCenter,
+        branchName: branchName,
+        referenceNo: referenceNo,
+        journalType: journalType,
+      );
+      if (id.isEmpty) throw ArgumentError('أدخل مبالغ في سطور القيد');
+      _audit('قيد يدوي متعدد', 'journals', id, memo);
       _outbox('journals', id, 'create');
       return id;
     });
@@ -1153,6 +1495,16 @@ WHERE d.id=?''',
     notes: r['notes'] as String,
     referenceNo: (r['reference_no'] as String?) ?? '',
     paidMinor: (r['paid_minor'] as int?) ?? 0,
+    dueDate: (r['due_date'] as String?) ?? '',
+    checkNo: (r['check_no'] as String?) ?? '',
+    costCenter: (r['cost_center'] as String?) ?? '',
+    branchName: (r['branch_name'] as String?) ?? '',
+    truckNo: (r['truck_no'] as String?) ?? '',
+    batchNo: (r['batch_no'] as String?) ?? '',
+    originalDocumentId: r['original_document_id'] as String?,
+    discountBps: (r['discount_bps'] as int?) ?? 0,
+    extraChargesMinor: (r['extra_charges_minor'] as int?) ?? 0,
+    createdBy: (r['created_by'] as String?) ?? '',
   );
 
   List<DocumentLineRecord> documentLines(String documentId) {
@@ -1173,6 +1525,11 @@ WHERE dl.document_id=? ORDER BY dl.rowid''',
             unitPriceMinor: r['unit_price_minor'] as int,
             lineTotalMinor: r['line_total_minor'] as int,
             costMinor: r['cost_minor'] as int,
+            unitName: (r['unit_name'] as String?) ?? '',
+            unitQtyMilli: (r['unit_qty_milli'] as int?) ?? 0,
+            unitFactorMilli: (r['unit_factor_milli'] as int?) ?? 1000,
+            bonusQtyMilli: (r['bonus_qty_milli'] as int?) ?? 0,
+            notes: (r['notes'] as String?) ?? '',
           ),
         )
         .toList();
@@ -1193,8 +1550,8 @@ WHERE dl.document_id=? ORDER BY dl.rowid''',
     if (input.onCredit && input.partyId == null) {
       throw ArgumentError('اختر العميل/المورد للبيع أو الشراء الآجل');
     }
-    final paid = input.paidMinor ?? (input.onCredit ? 0 : input.totalMinor);
-    if (paid < 0 || paid > input.totalMinor) {
+    final paid = input.paidMinor ?? (input.onCredit ? 0 : input.payableMinor);
+    if (paid < 0 || paid > input.payableMinor) {
       throw ArgumentError('المبلغ الواصل أكبر من إجمالي المستند');
     }
     if (paid < input.totalMinor &&
@@ -1217,7 +1574,7 @@ WHERE dl.document_id=? ORDER BY dl.rowid''',
         docId = newUuid();
         final number = _nextNumber('doc_${input.kind.code}', input.kind.prefix);
         _db.execute(
-          'INSERT INTO documents(id,kind,number,date,status,party_id,warehouse_id,currency_code,rate_scaled,on_credit,cash_account_code,gross_minor,discount_minor,tax_bps,tax_minor,total_minor,total_base_minor,notes,reference_no,paid_minor,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+          'INSERT INTO documents(id,kind,number,date,status,party_id,warehouse_id,currency_code,rate_scaled,on_credit,cash_account_code,gross_minor,discount_minor,tax_bps,tax_minor,total_minor,total_base_minor,notes,reference_no,paid_minor,due_date,check_no,cost_center,branch_name,truck_no,batch_no,original_document_id,discount_bps,extra_charges_minor,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
           [
             docId,
             input.kind.code,
@@ -1238,7 +1595,17 @@ WHERE dl.document_id=? ORDER BY dl.rowid''',
             totalBase,
             input.notes,
             input.referenceNo,
-            input.paidMinor ?? (input.onCredit ? 0 : input.totalMinor),
+            input.paidMinor ?? (input.onCredit ? 0 : input.payableMinor),
+            input.dueDate,
+            input.checkNo,
+            input.costCenter,
+            input.branchName,
+            input.truckNo,
+            input.batchNo,
+            input.originalDocumentId,
+            input.discountBps,
+            input.extraChargesMinor,
+            currentUser,
             _nowIso(),
             _nowIso(),
           ],
@@ -1261,7 +1628,7 @@ WHERE dl.document_id=? ORDER BY dl.rowid''',
         }
         docId = id;
         _db.execute(
-          'UPDATE documents SET date=?,party_id=?,warehouse_id=?,currency_code=?,rate_scaled=?,on_credit=?,cash_account_code=?,gross_minor=?,discount_minor=?,tax_bps=?,tax_minor=?,total_minor=?,total_base_minor=?,notes=?,reference_no=?,paid_minor=?,updated_at=? WHERE id=?',
+          'UPDATE documents SET date=?,party_id=?,warehouse_id=?,currency_code=?,rate_scaled=?,on_credit=?,cash_account_code=?,gross_minor=?,discount_minor=?,tax_bps=?,tax_minor=?,total_minor=?,total_base_minor=?,notes=?,reference_no=?,paid_minor=?,due_date=?,check_no=?,cost_center=?,branch_name=?,truck_no=?,batch_no=?,original_document_id=?,discount_bps=?,extra_charges_minor=?,updated_at=? WHERE id=?',
           [
             input.date,
             input.partyId,
@@ -1278,7 +1645,16 @@ WHERE dl.document_id=? ORDER BY dl.rowid''',
             totalBase,
             input.notes,
             input.referenceNo,
-            input.paidMinor ?? (input.onCredit ? 0 : input.totalMinor),
+            input.paidMinor ?? (input.onCredit ? 0 : input.payableMinor),
+            input.dueDate,
+            input.checkNo,
+            input.costCenter,
+            input.branchName,
+            input.truckNo,
+            input.batchNo,
+            input.originalDocumentId,
+            input.discountBps,
+            input.extraChargesMinor,
             _nowIso(),
             docId,
           ],
@@ -1287,14 +1663,19 @@ WHERE dl.document_id=? ORDER BY dl.rowid''',
       }
       for (final l in input.lines) {
         _db.execute(
-          'INSERT INTO document_lines(id,document_id,item_id,qty_milli,unit_price_minor,line_total_minor) VALUES(?,?,?,?,?,?)',
+          'INSERT INTO document_lines(id,document_id,item_id,qty_milli,unit_price_minor,line_total_minor,unit_name,unit_qty_milli,unit_factor_milli,bonus_qty_milli,notes) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
           [
             newUuid(),
             docId,
             l.itemId,
-            l.qtyMilli,
+            l.baseQtyMilli,
             l.unitPriceMinor,
             lineTotalMinor(l.qtyMilli, l.unitPriceMinor),
+            l.unitName,
+            l.qtyMilli,
+            l.unitFactorMilli,
+            l.bonusBaseQtyMilli,
+            l.notes,
           ],
         );
       }
@@ -1307,6 +1688,90 @@ WHERE dl.document_id=? ORDER BY dl.rowid''',
       _outbox('documents', docId, id == null ? 'create' : 'update');
       return docId;
     });
+  }
+
+  List<DocumentRecord> searchDocuments({
+    String query = '',
+    String? status,
+    String? fromDate,
+    String? toDate,
+    String? user,
+    int limit = 300,
+  }) {
+    final where = <String>[];
+    final args = <Object?>[];
+    if (query.trim().isNotEmpty) {
+      where.add(
+        "(d.number LIKE ? OR COALESCE(p.name,'') LIKE ? OR d.reference_no LIKE ?)",
+      );
+      args.addAll(['%$query%', '%$query%', '%$query%']);
+    }
+    if (status != null && status.isNotEmpty) {
+      where.add('d.status=?');
+      args.add(status);
+    }
+    if (fromDate != null && fromDate.isNotEmpty) {
+      where.add('d.date>=?');
+      args.add(fromDate);
+    }
+    if (toDate != null && toDate.isNotEmpty) {
+      where.add('d.date<=?');
+      args.add(toDate);
+    }
+    if (user != null && user.isNotEmpty) {
+      where.add('d.created_by LIKE ?');
+      args.add('%$user%');
+    }
+    final rs = _db.select(
+      'SELECT d.*, COALESCE(p.name,\'\') AS party_name '
+      'FROM documents d LEFT JOIN parties p ON p.id=d.party_id '
+      '${where.isEmpty ? '' : 'WHERE ${where.join(' AND ')}'} '
+      'ORDER BY d.date DESC, d.number DESC LIMIT ?',
+      [...args, limit],
+    );
+    return rs.map(_docFromRow).toList();
+  }
+
+  String convertQuotationToSale(String quotationId) {
+    final doc = documentById(quotationId);
+    if (doc == null) throw StateError('عرض السعر غير موجود');
+    if (doc.kind != DocKind.quotation) {
+      throw StateError('هذا المستند ليس عرض سعر');
+    }
+    final lines = documentLines(quotationId)
+        .map(
+          (l) => DocLineInput(
+            itemId: l.itemId,
+            qtyMilli: l.unitQtyMilli == 0 ? l.qtyMilli : l.unitQtyMilli,
+            unitPriceMinor: l.unitPriceMinor,
+            unitName: l.unitName,
+            unitFactorMilli: l.unitFactorMilli,
+            notes: l.notes,
+          ),
+        )
+        .toList();
+    return saveDocument(
+      DocumentInput(
+        kind: DocKind.sale,
+        date: todayIso(),
+        partyId: doc.partyId,
+        warehouseId: doc.warehouseId,
+        currencyCode: doc.currencyCode,
+        rateScaled: doc.rateScaled,
+        onCredit: doc.onCredit,
+        cashAccountCode: doc.cashAccountCode,
+        discountMinor: doc.discountMinor,
+        discountBps: doc.discountBps,
+        taxBps: doc.taxBps,
+        notes: doc.notes,
+        referenceNo: doc.number,
+        paidMinor: doc.paidMinor,
+        dueDate: doc.dueDate,
+        branchName: doc.branchName,
+        costCenter: doc.costCenter,
+        lines: lines,
+      ),
+    );
   }
 
   void deleteDocument(String id) => _tx(() {
@@ -1345,12 +1810,19 @@ WHERE dl.document_id=? ORDER BY dl.rowid''',
     // Aggregate quantities per item for the negative-stock check.
     final wanted = <String, int>{};
     for (final l in lines) {
-      wanted[l.itemId] = (wanted[l.itemId] ?? 0) + l.qtyMilli;
+      wanted[l.itemId] = (wanted[l.itemId] ?? 0) + l.qtyMilli + l.bonusQtyMilli;
     }
     if (doc.kind.stockDirection < 0 && !allowNegativeStock) {
       for (final e in wanted.entries) {
         final stock = stockOf(e.key, warehouseId);
-        if (stock.qtyMilli < e.value) {
+        final allowItem = _db.select(
+          'SELECT allow_negative FROM items WHERE id=?',
+          [e.key],
+        );
+        final itemAllows =
+            allowItem.isNotEmpty &&
+            ((allowItem.first['allow_negative'] as int?) ?? 0) == 1;
+        if (!itemAllows && stock.qtyMilli < e.value) {
           final name = lines.firstWhere((l) => l.itemId == e.key).itemName;
           throw StateError(
             'المخزون غير كافٍ للصنف «$name»: المتوفر ${formatQtyMilli(stock.qtyMilli)} والمطلوب ${formatQtyMilli(e.value)}',
@@ -1371,19 +1843,58 @@ WHERE dl.document_id=? ORDER BY dl.rowid''',
                 l.lineTotalMinor * (doc.grossMinor - doc.discountMinor),
                 doc.grossMinor,
               );
-        lineCostBase = convertMinor(netShareDoc, doc.rateScaled);
-        unitCostBase = l.qtyMilli == 0
+        final chargesShareDoc = doc.grossMinor == 0
             ? 0
-            : divRound(lineCostBase * qtyScale, l.qtyMilli);
+            : divRound(
+                doc.extraChargesMinor * l.lineTotalMinor,
+                doc.grossMinor,
+              );
+        lineCostBase = convertMinor(
+          netShareDoc + chargesShareDoc,
+          doc.rateScaled,
+        );
+        final totalQty = l.qtyMilli + l.bonusQtyMilli;
+        unitCostBase = totalQty == 0
+            ? 0
+            : divRound(lineCostBase * qtyScale, totalQty);
       } else if (doc.kind.stockDirection > 0) {
         // Sale return back in at current average (or price if none).
         unitCostBase = stock.avgCostMinor > 0
             ? stock.avgCostMinor
             : convertMinor(l.unitPriceMinor, doc.rateScaled);
-        lineCostBase = lineTotalMinor(l.qtyMilli, unitCostBase);
+        lineCostBase = lineTotalMinor(
+          l.qtyMilli + l.bonusQtyMilli,
+          unitCostBase,
+        );
       } else {
         unitCostBase = stock.avgCostMinor;
-        lineCostBase = lineTotalMinor(l.qtyMilli, unitCostBase);
+        // Sale below cost guard (per-item flag).
+        if (doc.kind == DocKind.sale && unitCostBase > 0) {
+          final priceBase = convertMinor(
+            l.unitFactorMilli == 0
+                ? l.unitPriceMinor
+                : divRound(l.unitPriceMinor * 1000, l.unitFactorMilli),
+            doc.rateScaled,
+          );
+          final allowRow = _db.select(
+            'SELECT allow_below_cost FROM items WHERE id=?',
+            [l.itemId],
+          );
+          final allowed =
+              allowRow.isNotEmpty &&
+              ((allowRow.first['allow_below_cost'] as int?) ?? 0) == 1;
+          if (!allowed &&
+              priceBase < unitCostBase &&
+              setting('allow_below_cost') != '1') {
+            throw StateError(
+              'سعر بيع «${l.itemName}» أقل من التكلفة؛ فعّل السماح في بيانات الصنف أو الإعدادات',
+            );
+          }
+        }
+        lineCostBase = lineTotalMinor(
+          l.qtyMilli + l.bonusQtyMilli,
+          unitCostBase,
+        );
       }
       costTotalBase += lineCostBase;
       _db.execute('UPDATE document_lines SET cost_minor=? WHERE id=?', [
@@ -1394,7 +1905,7 @@ WHERE dl.document_id=? ORDER BY dl.rowid''',
         date: doc.date,
         itemId: l.itemId,
         warehouseId: warehouseId,
-        qtyDeltaMilli: doc.kind.stockDirection * l.qtyMilli,
+        qtyDeltaMilli: doc.kind.stockDirection * (l.qtyMilli + l.bonusQtyMilli),
         unitCostMinor: unitCostBase,
         sourceType: 'document',
         sourceId: id,
@@ -1426,6 +1937,7 @@ WHERE dl.document_id=? ORDER BY dl.rowid''',
       cashAccountCode: doc.cashAccountCode,
       partyId: doc.partyId,
       paidMinor: paidBase,
+      extraChargesMinor: convertMinor(doc.extraChargesMinor, doc.rateScaled),
     );
     final journalId = _insertJournal(
       date: doc.date,
@@ -1546,6 +2058,13 @@ ORDER BY v.date DESC, v.created_at DESC LIMIT ?''',
             cashAccountCode: r['cash_account_code'] as String,
             otherAccountCode: r['other_account_code'] as String,
             notes: r['notes'] as String,
+            dueDate: (r['due_date'] as String?) ?? '',
+            checkNo: (r['check_no'] as String?) ?? '',
+            invoiceNo: (r['invoice_no'] as String?) ?? '',
+            costCenter: (r['cost_center'] as String?) ?? '',
+            branchName: (r['branch_name'] as String?) ?? '',
+            payerName: (r['payer_name'] as String?) ?? '',
+            referenceNo: (r['reference_no'] as String?) ?? '',
           ),
         )
         .toList();
@@ -1563,6 +2082,12 @@ ORDER BY v.date DESC, v.created_at DESC LIMIT ?''',
     String? partyId,
     String notes = '',
     String referenceNo = '',
+    String dueDate = '',
+    String checkNo = '',
+    String invoiceNo = '',
+    String costCenter = '',
+    String branchName = '',
+    String payerName = '',
   }) {
     if (amountMinor <= 0) throw ArgumentError('المبلغ يجب أن يكون أكبر من صفر');
     if (rateScaled <= 0) throw ArgumentError('أدخل سعر صرف صحيحاً');
@@ -1602,7 +2127,7 @@ ORDER BY v.date DESC, v.created_at DESC LIMIT ?''',
         lines: lines,
       );
       _db.execute(
-        'INSERT INTO vouchers(id,kind,number,date,status,party_id,amount_minor,currency_code,rate_scaled,amount_base_minor,cash_account_code,other_account_code,journal_id,notes,reference_no,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        'INSERT INTO vouchers(id,kind,number,date,status,party_id,amount_minor,currency_code,rate_scaled,amount_base_minor,cash_account_code,other_account_code,journal_id,notes,reference_no,due_date,check_no,invoice_no,cost_center,branch_name,payer_name,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
         [
           id,
           kind,
@@ -1619,6 +2144,13 @@ ORDER BY v.date DESC, v.created_at DESC LIMIT ?''',
           journalId,
           notes,
           referenceNo,
+          dueDate,
+          checkNo,
+          invoiceNo,
+          costCenter,
+          branchName,
+          payerName,
+          currentUser,
           _nowIso(),
           _nowIso(),
         ],
